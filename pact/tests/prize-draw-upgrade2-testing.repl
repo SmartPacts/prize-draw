@@ -135,7 +135,7 @@
 ;; THE UPGRADE: the new source over the live module, init false.
 ;; ===========================================================================
 (env-chain-data { "block-height": 415, "block-time": (time "2026-09-20T17:20:00Z") })
-(env-data { "ns": "smartpacts", "init": false })
+(env-data { "ns": "smartpacts", "init": false, "calendars": true })
 (env-sigs [])
 (begin-tx)
 (expect-failure "U2-AUTH with no signature the admin keyset the load gate enforces is refused"

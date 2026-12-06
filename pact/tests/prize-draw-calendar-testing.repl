@@ -1,0 +1,433 @@
+;; prize-draw-calendar-testing.repl — a game can run on a STANDING CALENDAR.
+;;
+;; With a calendar the window a first ticket opens is computed from the clock, never armed by hand,
+;; so (the founder's vision, 2026-12-06) a game is ALWAYS scheduled and a week nobody buys into
+;; simply passes. This suite proves, for both kinds (weekly, monthly):
+;;   I.    every refusal of the three operator functions, with its exact message;
+;;   II.   the window arithmetic, against dates computed independently (Python `calendar`,
+;;         2026-12-06), including month and year boundaries and a leap February;
+;;   III.  VISION — at every sampled instant, draw instants and their neighbours included, exactly
+;;         one window is on sale and it contains that instant (no gap, no overlap);
+;;   IV.   a first ticket opens exactly the computed window, pins its drand round, and the round is
+;;         drawn with a GENUINE beacon; an empty window leaves no round and nothing stuck;
+;;   V.    a purchase can never land in a window its buyer did not see (the stated purchase still holds);
+;;   VI.   a calendar change never moves a selling round; clearing returns the game to hand
+;;         scheduling; `schedule-round` is refused while a calendar stands;
+;;   VII.  a game without a calendar behaves exactly as before;
+;;   VIII. what a first ticket costs in gas, by kind.
+;; Score by EXIT CODE: a later hard error in a Pact REPL can hide an earlier FAILURE line.
+
+(load "prize-draw-test-init.repl")
+
+;; ---- players ----------------------------------------------------------------------
+(env-data
+  { "p1": ["c100000000000000000000000000000000000000000000000000000000000001"]
+  , "p2": ["c200000000000000000000000000000000000000000000000000000000000002"] })
+(begin-tx)
+(test-capability (coin.COINBASE))
+(coin.coinbase "k:c100000000000000000000000000000000000000000000000000000000000001" (read-keyset "p1") 1000.0)
+(coin.coinbase "k:c200000000000000000000000000000000000000000000000000000000000002" (read-keyset "p2") 1000.0)
+(commit-tx)
+(env-data {})
+
+;; ---- setup: the revenue account, as the deploy does -------------------------------------
+(env-sigs [ { "key": "476f5e8a97ad059ab4a585666252db4cc65404f0dbec9db72257d99fe276ebef", "caps": [ (smartpacts.prize-draw.GOVERNANCE) ] } ])
+(begin-tx)
+(smartpacts.prize-draw.initialize "draw-revenue")
+(commit-tx)
+
+;; ---- games --------------------------------------------------------------------------
+(env-chain-data { "block-height": 10, "block-time": (time "2026-09-10T00:00:00Z") })
+(env-sigs [ { "key": "09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987", "caps": [ (smartpacts.prize-draw.OPERATOR) ] } ])
+(begin-tx)
+(smartpacts.prize-draw.create-raffle "wk"   1.0 0.05 [1.0]     0 false 0.0 0 200.0 0.20 [1 1])
+(smartpacts.prize-draw.create-raffle "wk2"  1.0 0.05 [1.0]     0 false 0.0 0 200.0 0.20 [1 1])
+(smartpacts.prize-draw.create-raffle "mo"   1.0 0.05 [0.7 0.3] 0 false 0.0 0 200.0 0.20 [1 1])
+(smartpacts.prize-draw.create-raffle "mo2"  1.0 0.05 [1.0]     0 false 0.0 0 200.0 0.20 [1 1])
+(smartpacts.prize-draw.create-raffle "hand" 1.0 0.05 [1.0]     0 false 0.0 0 200.0 0.20 [1 1])
+(smartpacts.prize-draw.create-raffle "gone" 1.0 0.05 [1.0]     0 false 0.0 0 200.0 0.20 [1 1])
+(smartpacts.prize-draw.retire-raffle "gone")
+(commit-tx)
+
+;; ==== I. REFUSALS ========================================================================
+(begin-tx)
+(expect-failure "CAL-W-N1 a period under 600 seconds is refused"
+  "a calendar period is 600.0 to 31536000.0 seconds"
+  (smartpacts.prize-draw.set-weekly-calendar "wk" (time "2026-09-20T14:00:00Z") 599.0))
+(expect-failure "CAL-W-N2 a period over 365 days is refused"
+  "a calendar period is 600.0 to 31536000.0 seconds"
+  (smartpacts.prize-draw.set-weekly-calendar "wk" (time "2026-09-20T14:00:00Z") 31536001.0))
+(expect-failure "CAL-W-N3 a period that is not whole seconds is refused"
+  "a calendar period is whole seconds"
+  (smartpacts.prize-draw.set-weekly-calendar "wk" (time "2026-09-20T14:00:00Z") 604800.5))
+(expect-failure "CAL-W-N4 an anchor that is not a whole second is refused"
+  "a calendar anchor is a whole-second instant"
+  (smartpacts.prize-draw.set-weekly-calendar "wk" (add-time (time "2026-09-20T14:00:00Z") 0.5) 604800.0))
+(expect-failure "CAL-W-N5 an anchor more than 365 days ahead is refused"
+  "a calendar anchor is within 31536000.0 seconds of now"
+  (smartpacts.prize-draw.set-weekly-calendar "wk" (time "2027-09-11T00:00:00Z") 604800.0))
+(expect-failure "CAL-W-N6 an anchor more than 365 days back is refused"
+  "a calendar anchor is within 31536000.0 seconds of now"
+  (smartpacts.prize-draw.set-weekly-calendar "wk" (time "2025-09-09T00:00:00Z") 604800.0))
+(expect-failure "CAL-W-N7 a retired game takes no calendar"
+  "this raffle is retired — no new rounds open"
+  (smartpacts.prize-draw.set-weekly-calendar "gone" (time "2026-09-20T14:00:00Z") 604800.0))
+(expect-failure "CAL-W-N8 an unknown game takes no calendar"
+  "No value found"
+  (smartpacts.prize-draw.set-weekly-calendar "nope" (time "2026-09-20T14:00:00Z") 604800.0))
+(expect-failure "CAL-M-N1 weekday 0 is refused"
+  "a calendar weekday is 1 (Monday) to 7 (Sunday)"
+  (smartpacts.prize-draw.set-monthly-calendar "mo" 0 68400))
+(expect-failure "CAL-M-N2 weekday 8 is refused"
+  "a calendar weekday is 1 (Monday) to 7 (Sunday)"
+  (smartpacts.prize-draw.set-monthly-calendar "mo" 8 68400))
+(expect-failure "CAL-M-N3 a negative time of day is refused"
+  "a calendar time of day is 0 to 86399 seconds past midnight UTC"
+  (smartpacts.prize-draw.set-monthly-calendar "mo" 7 -1))
+(expect-failure "CAL-M-N4 a time of day of 86400 is refused"
+  "a calendar time of day is 0 to 86399 seconds past midnight UTC"
+  (smartpacts.prize-draw.set-monthly-calendar "mo" 7 86400))
+(expect-failure "CAL-M-N5 a retired game takes no monthly calendar"
+  "this raffle is retired — no new rounds open"
+  (smartpacts.prize-draw.set-monthly-calendar "gone" 7 68400))
+(expect-failure "CAL-C-N1 clearing a game with no calendar is refused"
+  "this game has no standing calendar"
+  (smartpacts.prize-draw.clear-calendar "wk"))
+(expect-failure "CAL-C-N2 clearing an unknown game is refused"
+  "No value found"
+  (smartpacts.prize-draw.clear-calendar "nope"))
+(commit-tx)
+
+;; without the operator's signature
+(env-sigs [])
+(begin-tx)
+(expect-failure "CAL-W-N9 setting a weekly calendar needs the operator"
+  "Keyset failure"
+  (smartpacts.prize-draw.set-weekly-calendar "wk" (time "2026-09-20T14:00:00Z") 604800.0))
+(expect-failure "CAL-M-N6 setting a monthly calendar needs the operator"
+  "Keyset failure"
+  (smartpacts.prize-draw.set-monthly-calendar "mo" 7 68400))
+(commit-tx)
+
+;; ==== II/III. WEEKLY ARITHMETIC AND THE NO-GAP VISION ====================================
+(env-sigs [ { "key": "09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987", "caps": [ (smartpacts.prize-draw.OPERATOR) ] } ])
+(begin-tx)
+(env-events true)
+(expect "CAL-W-1 the weekly calendar is set (draws at 2026-09-20 14:00 GMT — a drand round the fixtures hold — and every 7 days)"
+  "raffle wk runs on a weekly calendar: draws at 2026-09-20T14:00:00Z and every 604800.0 seconds"
+  (smartpacts.prize-draw.set-weekly-calendar "wk" (time "2026-09-20T14:00:00Z") 604800.0))
+(expect "CAL-W-1b it emits CALENDAR-SET with its rule"
+  [ ["wk" "weekly" (time "2026-09-20T14:00:00Z") 604800.0 0 0] ]
+  (map (at 'params) (filter (lambda (e) (= (at 'name e) "smartpacts.prize-draw.CALENDAR-SET")) (env-events true))))
+(expect "CAL-W-1c get-calendar reads it back"
+  { "kind": "weekly", "anchor": (time "2026-09-20T14:00:00Z"), "period": 604800.0, "weekday": 0, "seconds": 0 }
+  (smartpacts.prize-draw.get-calendar "wk"))
+(smartpacts.prize-draw.set-weekly-calendar "wk2" (time "2026-09-20T14:00:00Z") 604800.0)
+(commit-tx)
+
+(begin-tx)
+(expect "CAL-W-2 the window containing 2026-09-10 00:00 runs from the draw before it (Sep 6 14:00) to the next (Sep 13 14:00)"
+  { "seq": 1, "opens-at": (time "2026-09-06T14:00:00Z"), "closes-at": (time "2026-09-13T14:00:00Z")
+  , "draws-at": (time "2026-09-13T14:00:00Z"), "on-sale": true }
+  (let ((x (smartpacts.prize-draw.ticket-terms "wk2")))
+    { "seq": (at 'seq x), "opens-at": (at 'opens-at x), "closes-at": (at 'closes-at x)
+    , "draws-at": (at 'draws-at x), "on-sale": (at 'on-sale x) }))
+(commit-tx)
+
+;; VISION: at every sampled instant — each draw instant, one second either side, mid-window, and
+;; four weeks on — exactly ONE window is on sale, and it contains the instant: it opens at or before
+;; it and closes after it. A gap would show on-sale false; an overlap, two windows containing it.
+(begin-tx)
+(module cal-probe G
+  (defcap G () (enforce false "a test probe is never upgraded"))
+  (defun window-at:object (id:string t:time)
+    (smartpacts.prize-draw.calendar-window id t (time "1970-01-01T00:00:00Z")))
+  (defun inside:bool (id:string t:time)
+    (let ((w (window-at id t)))
+      (and (at 'on w) (and (<= (at 'opens w) t) (< t (at 'closes w))))))
+  (defun prev-contains:bool (id:string t:time)
+    ; the window that contains one microsecond BEFORE t must not also contain t, unless it is the same window
+    (let ((a (window-at id t)) (b (window-at id (add-time t -0.000001))))
+      (or (= (at 'opens a) (at 'opens b)) (<= (at 'closes b) t)))))
+(commit-tx)
+(begin-tx)
+(expect "CAL-VISION-1 weekly: every sampled instant is inside its window, and consecutive windows never overlap"
+  true
+  (let ((ts [ (time "2026-09-13T13:59:59Z") (time "2026-09-13T14:00:00Z") (time "2026-09-13T14:00:01Z")
+              (time "2026-09-16T08:30:00Z") (time "2026-09-20T13:59:59Z") (time "2026-09-20T14:00:00Z")
+              (time "2026-09-20T14:00:01Z") (time "2026-10-18T14:00:00Z") (time "2027-03-01T00:00:00Z")
+              (time "2025-12-31T23:59:59Z") ]))
+    (fold (and) true (map (lambda (t) (and (cal-probe.inside "wk2" t) (cal-probe.prev-contains "wk2" t))) ts))))
+(expect "CAL-VISION-2 weekly: at a draw instant the closing window has ended and the next has begun, at that same instant"
+  { "before": (time "2026-09-20T14:00:00Z"), "at": (time "2026-09-20T14:00:00Z") }
+  { "before": (at 'closes (cal-probe.window-at "wk2" (time "2026-09-20T13:59:59Z")))
+  , "at": (at 'opens (cal-probe.window-at "wk2" (time "2026-09-20T14:00:00Z"))) })
+(commit-tx)
+
+;; ==== II. MONTHLY ARITHMETIC against Python's calendar ===================================
+(begin-tx)
+(expect "CAL-M-1 the monthly calendar is set: the last Sunday (7) of each month at 19:00 GMT (68400 s)"
+  "raffle mo runs on a monthly calendar: the last weekday 7 at 68400 seconds past midnight UTC"
+  (smartpacts.prize-draw.set-monthly-calendar "mo" 7 68400))
+(smartpacts.prize-draw.set-monthly-calendar "mo2" 1 86399)
+(expect "CAL-M-2 last Sundays 19:00, each window from one to the next (reference: Python calendar, 2026-12-06)"
+  [ [(time "2026-11-29T19:00:00Z") (time "2026-12-27T19:00:00Z")]
+    [(time "2026-11-29T19:00:00Z") (time "2026-12-27T19:00:00Z")]
+    [(time "2026-12-27T19:00:00Z") (time "2027-01-31T19:00:00Z")]
+    [(time "2027-01-31T19:00:00Z") (time "2027-02-28T19:00:00Z")]
+    [(time "2027-12-26T19:00:00Z") (time "2028-01-30T19:00:00Z")]
+    [(time "2028-01-30T19:00:00Z") (time "2028-02-27T19:00:00Z")]
+    [(time "2028-02-27T19:00:00Z") (time "2028-03-26T19:00:00Z")] ]
+  (map (lambda (t) (let ((w (cal-probe.window-at "mo" t))) [(at 'opens w) (at 'closes w)]))
+       [ (time "2026-12-10T00:00:00Z")      ; mid-December
+         (time "2026-12-27T18:59:59Z")      ; one second before December's draw
+         (time "2026-12-27T19:00:00Z")      ; December's draw instant: January's window
+         (time "2027-02-01T00:00:00Z")      ; February 2027 ends on a Sunday
+         (time "2027-12-30T00:00:00Z")      ; across the year boundary
+         (time "2028-02-10T00:00:00Z")      ; a leap February
+         (time "2028-02-29T12:00:00Z") ]))  ; the leap day itself, after February's draw
+(expect "CAL-M-3 last Mondays at 23:59:59 (the last second of a day)"
+  [(time "2026-11-30T23:59:59Z") (time "2026-12-28T23:59:59Z")]
+  (let ((w (cal-probe.window-at "mo2" (time "2026-12-15T00:00:00Z")))) [(at 'opens w) (at 'closes w)]))
+(expect "CAL-VISION-3 monthly: every sampled instant is inside its window, and consecutive windows never overlap"
+  true
+  (let ((ts [ (time "2026-12-27T18:59:59Z") (time "2026-12-27T19:00:00Z") (time "2026-12-31T23:59:59Z")
+              (time "2027-01-01T00:00:00Z") (time "2027-02-28T19:00:00Z") (time "2028-02-29T00:00:00Z")
+              (time "2028-12-31T23:59:59Z") ]))
+    (fold (and) true (map (lambda (t) (and (cal-probe.inside "mo" t) (cal-probe.prev-contains "mo" t))) ts))))
+(commit-tx)
+
+;; ==== IV. A FIRST TICKET OPENS THE COMPUTED WINDOW; DRAWN WITH A GENUINE BEACON ===========
+(env-chain-data { "block-height": 20, "block-time": (time "2026-09-19T12:00:00Z") })
+(env-sigs [ { "key": "c100000000000000000000000000000000000000000000000000000000000001"
+            , "caps": [ (coin.TRANSFER "k:c100000000000000000000000000000000000000000000000000000000000001" (smartpacts.prize-draw.pool-account "wk") 2.0) ] } ])
+(begin-tx)
+(env-events true)
+(expect "CAL-B-1 the first ticket opens round 1 in the computed window"
+  "bought 2 ticket(s) in wk round 1"
+  (smartpacts.prize-draw.buy "wk" "k:c100000000000000000000000000000000000000000000000000000000000001" 2 [] (at 'expect (smartpacts.prize-draw.ticket-terms "wk"))))
+(expect "CAL-B-1b ROUND-OPENED names the computed window and pins drand round 20797302"
+  [ ["wk" 1 (time "2026-09-13T14:00:00Z") (time "2026-09-20T14:00:00Z") (time "2026-09-20T14:00:00Z") 1.0 0.05 0.0 20797302] ]
+  (map (at 'params) (filter (lambda (e) (= (at 'name e) "smartpacts.prize-draw.ROUND-OPENED")) (env-events true))))
+(commit-tx)
+(env-sigs [ { "key": "c200000000000000000000000000000000000000000000000000000000000002"
+            , "caps": [ (coin.TRANSFER "k:c200000000000000000000000000000000000000000000000000000000000002" (smartpacts.prize-draw.pool-account "wk") 1.0) ] } ])
+(begin-tx)
+(expect "CAL-B-2 a later ticket joins round 1"
+  "bought 1 ticket(s) in wk round 1"
+  (smartpacts.prize-draw.buy "wk" "k:c200000000000000000000000000000000000000000000000000000000000002" 1 [] (at 'expect (smartpacts.prize-draw.ticket-terms "wk"))))
+(commit-tx)
+
+;; At the draw instant itself round 1 stops selling and the next window is already on sale.
+(env-chain-data { "block-height": 21, "block-time": (time "2026-09-20T14:00:00Z") })
+(env-sigs [ { "key": "c200000000000000000000000000000000000000000000000000000000000002"
+            , "caps": [ (coin.TRANSFER "k:c200000000000000000000000000000000000000000000000000000000000002" (smartpacts.prize-draw.pool-account "wk") 1.0) ] } ])
+(begin-tx)
+(expect "CAL-B-3 at 14:00:00 exactly the ticket on offer is round 2, Sep 20 14:00 → Sep 27 14:00"
+  { "seq": 2, "opens-at": (time "2026-09-20T14:00:00Z"), "closes-at": (time "2026-09-27T14:00:00Z"), "on-sale": true }
+  (let ((x (smartpacts.prize-draw.ticket-terms "wk")))
+    { "seq": (at 'seq x), "opens-at": (at 'opens-at x), "closes-at": (at 'closes-at x), "on-sale": (at 'on-sale x) }))
+(expect "CAL-B-4 and buying at that instant opens round 2 — nobody armed anything"
+  "bought 1 ticket(s) in wk round 2"
+  (smartpacts.prize-draw.buy "wk" "k:c200000000000000000000000000000000000000000000000000000000000002" 1 [] (at 'expect (smartpacts.prize-draw.ticket-terms "wk"))))
+(commit-tx)
+
+;; drand publishes round 20797302 at 14:02:58: round 1 is drawn with the genuine beacon.
+(env-chain-data { "block-height": 30, "block-time": (time "2026-09-20T14:05:00Z") })
+(env-sigs [])
+(begin-tx)
+(smartpacts.prize-draw.draw "wk" 1 "k:c200000000000000000000000000000000000000000000000000000000000002" (beacons.sig 20797302))
+(expect "CAL-B-5 round 1 of a calendar game is drawn and paid like any other"
+  "drawn" (at 'state (smartpacts.prize-draw.get-round "wk" 1)))
+(commit-tx)
+
+;; EMPTY WEEKS: nobody buys for the windows Sep 27 → Oct 4. On Oct 8 the current window is on sale,
+;; a first ticket opens it as round 3, and no round exists for the skipped week.
+(env-chain-data { "block-height": 40, "block-time": (time "2026-10-08T00:00:00Z") })
+(env-sigs [ { "key": "c100000000000000000000000000000000000000000000000000000000000001"
+            , "caps": [ (coin.TRANSFER "k:c100000000000000000000000000000000000000000000000000000000000001" (smartpacts.prize-draw.pool-account "wk") 1.0) ] } ])
+(begin-tx)
+(expect "CAL-B-6 after an empty week the current window is on sale"
+  { "seq": 3, "opens-at": (time "2026-10-04T14:00:00Z"), "closes-at": (time "2026-10-11T14:00:00Z"), "on-sale": true }
+  (let ((x (smartpacts.prize-draw.ticket-terms "wk")))
+    { "seq": (at 'seq x), "opens-at": (at 'opens-at x), "closes-at": (at 'closes-at x), "on-sale": (at 'on-sale x) }))
+(expect "CAL-B-7 and a first ticket opens it as round 3"
+  "bought 1 ticket(s) in wk round 3"
+  (smartpacts.prize-draw.buy "wk" "k:c100000000000000000000000000000000000000000000000000000000000001" 1 [] (at 'expect (smartpacts.prize-draw.ticket-terms "wk"))))
+(expect "CAL-B-8 the skipped week left no round: round 3 follows round 2 directly"
+  [(time "2026-09-27T14:00:00Z") (time "2026-10-11T14:00:00Z")]
+  [(at 'closes-at (smartpacts.prize-draw.get-round "wk" 2)) (at 'closes-at (smartpacts.prize-draw.get-round "wk" 3))])
+(commit-tx)
+
+;; ==== V. A PURCHASE NEVER LANDS IN A WINDOW ITS BUYER DID NOT SEE =========================
+;; The buyer reads the window on offer on Oct 11 at 13:59 (round 3, live) — and a second buyer reads
+;; the NEXT window's digest at 14:00. Each signed digest is refused in the other window.
+(env-chain-data { "block-height": 41, "block-time": (time "2026-10-11T13:59:00Z") })
+(env-sigs [])
+(begin-tx)
+(env-data { "live": (at 'expect (smartpacts.prize-draw.ticket-terms "wk")) })
+(commit-tx)
+(env-chain-data { "block-height": 42, "block-time": (time "2026-10-11T14:00:00Z") })
+(env-sigs [ { "key": "c100000000000000000000000000000000000000000000000000000000000001"
+            , "caps": [ (coin.TRANSFER "k:c100000000000000000000000000000000000000000000000000000000000001" (smartpacts.prize-draw.pool-account "wk") 1.0) ] } ])
+(begin-tx)
+(expect-failure "CAL-D-N1 a purchase signed for round 3, mined after its close, does not open round 4"
+  "this is not the round, or not the terms, this ticket was signed for — read the game again"
+  (smartpacts.prize-draw.buy "wk" "k:c100000000000000000000000000000000000000000000000000000000000001" 1 [] (read-string "live")))
+(rollback-tx)
+
+;; ==== VI. CHANGING AND CLEARING ===========================================================
+(env-chain-data { "block-height": 43, "block-time": (time "2026-10-09T00:00:00Z") })
+(env-sigs [ { "key": "09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987", "caps": [ (smartpacts.prize-draw.OPERATOR) ] } ])
+(begin-tx)
+(expect-failure "CAL-S-N1 schedule-round is refused while a calendar stands"
+  "this game runs on its standing calendar — clear the calendar to schedule a round by hand"
+  (smartpacts.prize-draw.schedule-round "wk" (time "2026-10-20T00:00:00Z") (time "2026-10-21T00:00:00Z") (time "2026-10-21T00:00:00Z")))
+;; a new rule while round 3 sells: the round keeps the dates its first ticket froze
+(smartpacts.prize-draw.set-weekly-calendar "wk" (time "2026-10-14T18:00:00Z") 604800.0)
+(expect "CAL-S-1 a calendar change never moves a selling round"
+  { "seq": 3, "closes-at": (time "2026-10-11T14:00:00Z") }
+  (let ((x (smartpacts.prize-draw.ticket-terms "wk"))) { "seq": (at 'seq x), "closes-at": (at 'closes-at x) }))
+(expect "CAL-S-1b the next window follows the NEW rule"
+  [(time "2026-10-07T18:00:00Z") (time "2026-10-14T18:00:00Z")]
+  (let ((w (cal-probe.window-at "wk" (time "2026-10-12T00:00:00Z")))) [(at 'opens w) (at 'closes w)]))
+(env-events true)
+(expect "CAL-C-1 clearing the calendar"
+  "raffle wk has no standing calendar"
+  (smartpacts.prize-draw.clear-calendar "wk"))
+(expect "CAL-C-1b emits CALENDAR-CLEARED and leaves kind \"\""
+  { "ev": [["wk"]], "kind": "" }
+  { "ev": (map (at 'params) (filter (lambda (e) (= (at 'name e) "smartpacts.prize-draw.CALENDAR-CLEARED")) (env-events true)))
+  , "kind": (at 'kind (smartpacts.prize-draw.get-calendar "wk")) })
+(commit-tx)
+(env-chain-data { "block-height": 44, "block-time": (time "2026-10-12T00:00:00Z") })
+(env-sigs [ { "key": "c100000000000000000000000000000000000000000000000000000000000001"
+            , "caps": [ (coin.TRANSFER "k:c100000000000000000000000000000000000000000000000000000000000001" (smartpacts.prize-draw.pool-account "wk") 1.0) ] } ])
+(begin-tx)
+(expect "CAL-C-2 a cleared game with no hand-set window is not on sale"
+  false (at 'on-sale (smartpacts.prize-draw.ticket-terms "wk")))
+(expect-failure "CAL-C-3 and a purchase is refused: the next round is not scheduled"
+  "sales are closed for this round — the next round is not scheduled yet"
+  (smartpacts.prize-draw.buy "wk" "k:c100000000000000000000000000000000000000000000000000000000000001" 1 [] (at 'expect (smartpacts.prize-draw.ticket-terms "wk"))))
+(rollback-tx)
+(env-sigs [ { "key": "09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987", "caps": [ (smartpacts.prize-draw.OPERATOR) ] } ])
+(begin-tx)
+(expect "CAL-C-4 after clearing, schedule-round works again"
+  "raffle wk next round: sells 2026-10-13T00:00:00Z to 2026-10-14T00:00:00Z, draws at 2026-10-14T00:00:00Z"
+  (smartpacts.prize-draw.schedule-round "wk" (time "2026-10-13T00:00:00Z") (time "2026-10-14T00:00:00Z") (time "2026-10-14T00:00:00Z")))
+;; and setting a calendar again supersedes that hand-set window
+(smartpacts.prize-draw.set-monthly-calendar "wk" 7 68400)
+(expect "CAL-C-5 setting a calendar clears the hand-set window"
+  [(time "1970-01-01T00:00:00Z") (time "1970-01-01T00:00:00Z") (time "1970-01-01T00:00:00Z")]
+  (let ((r (smartpacts.prize-draw.get-raffle "wk"))) [(at 'next-opens-at r) (at 'next-closes-at r) (at 'next-draws-at r)]))
+(commit-tx)
+(env-sigs [])
+(begin-tx)
+(expect-failure "CAL-C-N3 clearing needs the operator"
+  "Keyset failure"
+  (smartpacts.prize-draw.clear-calendar "wk"))
+(commit-tx)
+
+;; ==== VII. A GAME WITHOUT A CALENDAR IS UNCHANGED =========================================
+(env-sigs [ { "key": "09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987", "caps": [ (smartpacts.prize-draw.OPERATOR) ] } ])
+(begin-tx)
+(expect "CAL-H-1 a game scheduled by hand has no calendar"
+  "" (at 'kind (smartpacts.prize-draw.get-calendar "hand")))
+(expect "CAL-H-2 and with no window set it is not on sale"
+  false (at 'on-sale (smartpacts.prize-draw.ticket-terms "hand")))
+(smartpacts.prize-draw.schedule-round "hand" (time "2026-10-13T00:00:00Z") (time "2026-10-20T00:00:00Z") (time "2026-10-20T00:00:00Z"))
+(commit-tx)
+(env-chain-data { "block-height": 45, "block-time": (time "2026-10-13T00:00:00Z") })
+(env-sigs [ { "key": "c100000000000000000000000000000000000000000000000000000000000001"
+            , "caps": [ (coin.TRANSFER "k:c100000000000000000000000000000000000000000000000000000000000001" (smartpacts.prize-draw.pool-account "hand") 1.0) ] } ])
+(begin-tx)
+(expect "CAL-H-3 its first ticket opens exactly the hand-set window"
+  [(time "2026-10-13T00:00:00Z") (time "2026-10-20T00:00:00Z")]
+  (let ((_ (smartpacts.prize-draw.buy "hand" "k:c100000000000000000000000000000000000000000000000000000000000001" 1 [] (at 'expect (smartpacts.prize-draw.ticket-terms "hand")))))
+    (let ((r (smartpacts.prize-draw.get-round "hand" 1))) [(at 'opens-at r) (at 'closes-at r)])))
+(commit-tx)
+
+;; ==== VIII. GAS OF A FIRST TICKET, BY KIND (table model) ====================================
+(env-chain-data { "block-height": 50, "block-time": (time "2026-12-10T00:00:00Z") })
+(env-sigs [ { "key": "09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987", "caps": [ (smartpacts.prize-draw.OPERATOR) ] } ])
+(begin-tx)
+(smartpacts.prize-draw.create-raffle "g-hand" 1.0 0.05 [1.0] 0 false 0.0 0 200.0 0.20 [1 1])
+(smartpacts.prize-draw.create-raffle "g-week" 1.0 0.05 [1.0] 0 false 0.0 0 200.0 0.20 [1 1])
+(smartpacts.prize-draw.create-raffle "g-mon"  1.0 0.05 [1.0] 0 false 0.0 0 200.0 0.20 [1 1])
+(smartpacts.prize-draw.schedule-round "g-hand" (time "2026-12-10T00:00:01Z") (time "2026-12-16T18:00:00Z") (time "2026-12-16T18:00:00Z"))
+(smartpacts.prize-draw.set-weekly-calendar "g-week" (time "2026-12-16T18:00:00Z") 604800.0)
+(smartpacts.prize-draw.set-monthly-calendar "g-mon" 7 68400)
+(commit-tx)
+(env-chain-data { "block-height": 51, "block-time": (time "2026-12-10T00:00:05Z") })
+(env-sigs [ { "key": "c100000000000000000000000000000000000000000000000000000000000001"
+            , "caps": [ (coin.TRANSFER "k:c100000000000000000000000000000000000000000000000000000000000001" (smartpacts.prize-draw.pool-account "g-hand") 1.0)
+                      , (coin.TRANSFER "k:c100000000000000000000000000000000000000000000000000000000000001" (smartpacts.prize-draw.pool-account "g-week") 1.0)
+                      , (coin.TRANSFER "k:c100000000000000000000000000000000000000000000000000000000000001" (smartpacts.prize-draw.pool-account "g-mon") 1.0) ] } ])
+(env-data { "eh": (at 'expect (smartpacts.prize-draw.ticket-terms "g-hand"))
+          , "ew": (at 'expect (smartpacts.prize-draw.ticket-terms "g-week"))
+          , "em": (at 'expect (smartpacts.prize-draw.ticket-terms "g-mon")) })
+(begin-tx)
+(env-gasmodel "table") (env-gaslimit 150000)
+(env-gas 0) (smartpacts.prize-draw.buy "g-hand" "k:c100000000000000000000000000000000000000000000000000000000000001" 1 [] (read-string "eh"))
+(print (format "GAS first ticket, hand-scheduled game: {}" [(env-gas)]))
+(env-gas 0) (smartpacts.prize-draw.buy "g-week" "k:c100000000000000000000000000000000000000000000000000000000000001" 1 [] (read-string "ew"))
+(print (format "GAS first ticket, weekly calendar:      {}" [(env-gas)]))
+(env-gas 0) (smartpacts.prize-draw.buy "g-mon" "k:c100000000000000000000000000000000000000000000000000000000000001" 1 [] (read-string "em"))
+(print (format "GAS first ticket, monthly calendar:     {}" [(env-gas)]))
+(expect "CAL-G-1 all three first tickets landed"
+  [1 1 1]
+  (map (lambda (g) (at 'tickets (smartpacts.prize-draw.get-round g 1))) ["g-hand" "g-week" "g-mon"]))
+
+(commit-tx)
+
+
+;; ==== IX. A CALENDAR SET OR CHANGED WHILE A ROUND SELLS ============================================
+;; Without the AFTER bound in `calendar-window`, the round after a mid-round change recorded an
+;; opening BEFORE the selling round closed (weekly re-phase: Dec 12 06:00; hand -> monthly: Nov 28).
+(env-chain-data { "block-height": 60, "block-time": (time "2026-12-11T00:00:00Z") })
+(env-sigs [ { "key": "09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987", "caps": [ (smartpacts.prize-draw.OPERATOR) ] } ])
+(begin-tx)
+(smartpacts.prize-draw.create-raffle "mv-week" 1.0 0.05 [1.0] 0 false 0.0 0 200.0 0.20 [1 1])
+(smartpacts.prize-draw.create-raffle "mv-hand" 1.0 0.05 [1.0] 0 false 0.0 0 200.0 0.20 [1 1])
+(smartpacts.prize-draw.set-weekly-calendar "mv-week" (time "2026-12-16T18:00:00Z") 604800.0)
+(smartpacts.prize-draw.schedule-round "mv-hand" (time "2026-12-11T00:00:01Z") (time "2026-12-20T14:00:00Z") (time "2026-12-20T14:00:00Z"))
+(commit-tx)
+(env-chain-data { "block-height": 61, "block-time": (time "2026-12-12T00:00:00Z") })
+(env-sigs [ { "key": "c100000000000000000000000000000000000000000000000000000000000001"
+            , "caps": [ (coin.TRANSFER "k:c100000000000000000000000000000000000000000000000000000000000001" (smartpacts.prize-draw.pool-account "mv-week") 1.0)
+                      , (coin.TRANSFER "k:c100000000000000000000000000000000000000000000000000000000000001" (smartpacts.prize-draw.pool-account "mv-hand") 1.0) ] } ])
+(begin-tx)
+(smartpacts.prize-draw.buy "mv-week" "k:c100000000000000000000000000000000000000000000000000000000000001" 1 [] (at 'expect (smartpacts.prize-draw.ticket-terms "mv-week")))
+(smartpacts.prize-draw.buy "mv-hand" "k:c100000000000000000000000000000000000000000000000000000000000001" 1 [] (at 'expect (smartpacts.prize-draw.ticket-terms "mv-hand")))
+(commit-tx)
+(env-chain-data { "block-height": 62, "block-time": (time "2026-12-13T00:00:00Z") })
+(env-sigs [ { "key": "09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987", "caps": [ (smartpacts.prize-draw.OPERATOR) ] } ])
+(begin-tx)
+(smartpacts.prize-draw.set-weekly-calendar "mv-week" (time "2026-12-19T06:00:00Z") 604800.0)
+(smartpacts.prize-draw.set-monthly-calendar "mv-hand" 6 7200)
+(commit-tx)
+(env-chain-data { "block-height": 63, "block-time": (time "2026-12-16T18:00:00Z") })
+(env-sigs [ { "key": "c100000000000000000000000000000000000000000000000000000000000001"
+            , "caps": [ (coin.TRANSFER "k:c100000000000000000000000000000000000000000000000000000000000001" (smartpacts.prize-draw.pool-account "mv-week") 1.0)
+                      , (coin.TRANSFER "k:c100000000000000000000000000000000000000000000000000000000000001" (smartpacts.prize-draw.pool-account "mv-hand") 1.0) ] } ])
+(begin-tx)
+(expect "CAL-MV-1 after a weekly re-phase mid-round, the ticket on offer opens when round 1 closed, not before"
+  { "seq": 2, "opens": (time "2026-12-16T18:00:00Z"), "closes": (time "2026-12-19T06:00:00Z") }
+  (let ((x (smartpacts.prize-draw.ticket-terms "mv-week"))) { "seq": (at 'seq x), "opens": (at 'opens-at x), "closes": (at 'closes-at x) }))
+(smartpacts.prize-draw.buy "mv-week" "k:c100000000000000000000000000000000000000000000000000000000000001" 1 [] (at 'expect (smartpacts.prize-draw.ticket-terms "mv-week")))
+(expect "CAL-MV-2 and round 2 records exactly that: it opens at round 1's close"
+  (at 'closes-at (smartpacts.prize-draw.get-round "mv-week" 1))
+  (at 'opens-at (smartpacts.prize-draw.get-round "mv-week" 2)))
+(commit-tx)
+(env-chain-data { "block-height": 64, "block-time": (time "2026-12-20T14:00:00Z") })
+(env-sigs [ { "key": "c100000000000000000000000000000000000000000000000000000000000001"
+            , "caps": [ (coin.TRANSFER "k:c100000000000000000000000000000000000000000000000000000000000001" (smartpacts.prize-draw.pool-account "mv-week") 1.0)
+                      , (coin.TRANSFER "k:c100000000000000000000000000000000000000000000000000000000000001" (smartpacts.prize-draw.pool-account "mv-hand") 1.0) ] } ])
+(begin-tx)
+(smartpacts.prize-draw.buy "mv-hand" "k:c100000000000000000000000000000000000000000000000000000000000001" 1 [] (at 'expect (smartpacts.prize-draw.ticket-terms "mv-hand")))
+(expect "CAL-MV-3 a hand round moved onto a monthly calendar: round 2 opens at round 1's close and draws on the calendar"
+  { "opens": (time "2026-12-20T14:00:00Z"), "closes": (time "2026-12-26T02:00:00Z"), "draws": (time "2026-12-26T02:00:00Z") }
+  (let ((r (smartpacts.prize-draw.get-round "mv-hand" 2))) { "opens": (at 'opens-at r), "closes": (at 'closes-at r), "draws": (at 'draws-at r) }))
+(commit-tx)
+
+(print "prize-draw calendar suite done")

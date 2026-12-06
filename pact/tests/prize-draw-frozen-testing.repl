@@ -72,7 +72,7 @@
 ;; THE FREEZE — deploy the copy whose GOVERNANCE can never pass again
 ;; ---------------------------------------------------------------------------
 (env-sigs [ { "key": "476f5e8a97ad059ab4a585666252db4cc65404f0dbec9db72257d99fe276ebef", "caps": [] } ])
-(env-data { "ns": "smartpacts", "init": false })
+(env-data { "ns": "smartpacts", "init": false, "calendars": false })
 (begin-tx)
 (load "fixtures/prize-draw-frozen.pact")
 (commit-tx)

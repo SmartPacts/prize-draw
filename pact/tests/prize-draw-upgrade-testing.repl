@@ -199,7 +199,7 @@
 ;; `init` false, signed by the admin keyset.
 ;; ===========================================================================
 (env-chain-data { "block-height": 400, "block-time": (time "2026-09-28T08:00:00Z") })
-(env-data { "ns": "smartpacts", "init": false })
+(env-data { "ns": "smartpacts", "init": false, "calendars": true })
 ;; The upgrade's authority, tested at its two gates directly. A failed `load`
 ;; inside expect-failure breaks every later name in a REPL file, so the refusal is
 ;; asserted on the gate the source runs first — (enforce-guard <ns>.prize-draw-admin)
@@ -413,7 +413,7 @@
 (commit-tx)
 
 (env-sigs [ { "key": "476f5e8a97ad059ab4a585666252db4cc65404f0dbec9db72257d99fe276ebef", "caps": [] } ])
-(env-data { "ns": "n_48867b242317a0216a67f8c7ca26696b5878e0e3", "init": false })
+(env-data { "ns": "n_48867b242317a0216a67f8c7ca26696b5878e0e3", "init": false, "calendars": true })
 (begin-tx)
 (load "../modules/prize-draw.pact")
 (commit-tx)

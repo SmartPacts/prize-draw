@@ -255,6 +255,9 @@
                                bounty-share:decimal bounty-split:[integer]) @event true)
   (defcap RAFFLE-RETIRED:bool  (id:string) @event true)
   (defcap RAFFLE-SCHEDULED:bool (id:string opens-at:time closes-at:time draws-at:time) @event true)
+  ; A game's standing calendar (ADR-C22) was set or cleared.
+  (defcap CALENDAR-SET:bool     (id:string kind:string anchor:time period:decimal weekday:integer seconds:integer) @event true)
+  (defcap CALENDAR-CLEARED:bool (id:string) @event true)
   (defcap RAFFLE-SEEDED:bool   (id:string funder:string amount:decimal bucket:decimal) @event true)
   (defcap ROUND-OPENED:bool    (id:string seq:integer opens-at:time closes-at:time draws-at:time
                                 price:decimal rake:decimal seed-in:decimal
@@ -373,6 +376,24 @@
   (deftable holdings:{holding})
   (deftable picked-numbers:{number-row})
 
+  ; A game's STANDING CALENDAR (ADR-C22). With one, the window a first ticket opens is
+  ; computed from the clock and this rule, never from `next-*`, so nothing has to arm
+  ; the next round and a window nobody buys into simply passes. kind "weekly": the draw
+  ; instants are anchor + k * period for every integer k. kind "monthly": the last ISO
+  ; `weekday` (1 Monday .. 7 Sunday) of each month at `seconds` past midnight UTC. A
+  ; game without a row, or with kind "", is scheduled by hand exactly as before. Rows
+  ; are never deleted (Pact has no delete): clearing writes kind "".
+  ; This table is NEW in the version that adds it: an upgrade creates it in the SAME
+  ; transaction (the "calendars" flag at the end of this file), because `buy` reads it
+  ; at every first ticket and a missing table would refuse them all.
+  (defschema calendar
+    kind:string
+    anchor:time
+    period:decimal
+    weekday:integer
+    seconds:integer)
+  (deftable calendars:{calendar})
+
   ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;; HELPERS ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
   ;; All pure or read-only. None of them moves money.
 
@@ -381,6 +402,68 @@
   (defun now-time:time () (at 'block-time (chain-data)))
   ; An instant in a message, unquoted: `format` renders a time with quotes.
   (defun iso:string (t:time) (format-time "%Y-%m-%dT%H:%M:%SZ" t))
+
+  ; ---- standing calendars (ADR-C22): pure date arithmetic ----------------------
+  (defconst CAL-WEEKLY:string "weekly")
+  (defconst CAL-MONTHLY:string "monthly")
+  (defconst CAL-ON { "on": true })
+  (defconst NO-CALENDAR:object{calendar}
+    { "kind": "", "anchor": EPOCH, "period": 0.0, "weekday": 0, "seconds": 0 })
+
+  (defun two-digits:string (n:integer) (if (< n 10) (format "0{}" [n]) (format "{}" [n])))
+
+  (defun last-weekday-of:time (y:integer m:integer weekday:integer seconds:integer)
+    @doc "The instant SECONDS past midnight UTC on the last ISO WEEKDAY (1 Monday .. \
+    \7 Sunday) of month M of year Y. Pure."
+    (let* ((ny (if (= m 12) (+ y 1) y))
+           (nm (if (= m 12) 1 (+ m 1)))
+           (last-day (add-time (parse-time "%Y-%m-%d" (format "{}-{}-01" [ny (two-digits nm)]))
+                               (days -1)))
+           (lwd (str-to-int (format-time "%u" last-day)))
+           (back (mod (+ (- lwd weekday) 7) 7)))
+      (add-time last-day (+ (* -86400 back) seconds))))
+
+  (defun weekly-window:object (t:time anchor:time period:decimal)
+    @doc "The weekly-kind window containing T: sales from the last draw instant at \
+    \or before T, closing and drawing at the next. The previous round stops selling \
+    \at that same instant (`buy` sells only while t < closes-at), so consecutive \
+    \windows meet with no gap and no overlap. Pure."
+    (let* ((k (+ (floor (/ (diff-time t anchor) period)) 1))
+           (draws (add-time anchor (* (dec k) period))))
+      { "opens": (add-time draws (- 0.0 period)), "closes": draws, "draws": draws }))
+
+  (defun monthly-window:object (t:time weekday:integer seconds:integer)
+    @doc "The monthly-kind window containing T: from the previous month's draw \
+    \instant to this month's, or from this month's to next month's once this month's \
+    \has come. Windows meet with no gap and no overlap. Pure."
+    (let* ((y (str-to-int (format-time "%Y" t)))
+           (m (str-to-int (format-time "%m" t)))
+           (this (last-weekday-of y m weekday seconds)))
+      (if (< t this)
+          (let ((prev (last-weekday-of (if (= m 1) (- y 1) y) (if (= m 1) 12 (- m 1)) weekday seconds)))
+            { "opens": prev, "closes": this, "draws": this })
+          (let ((next (last-weekday-of (if (= m 12) (+ y 1) y) (if (= m 12) 1 (+ m 1)) weekday seconds)))
+            { "opens": this, "closes": next, "draws": next }))))
+
+  (defun calendar-window:object (id:string t:time after:time)
+    @doc "READ-ONLY: the window containing T of a game with a standing calendar, as \
+    \{ on, opens, closes, draws }. `on` is false (and the instants EPOCH) for a game \
+    \scheduled by hand. AFTER is the close of the game's previous round (EPOCH if none): \
+    \a window never opens before it, so a calendar set or changed while a round sold \
+    \never records the next round as opening before that round closed (red team, \
+    \2026-12-06). The previous round has closed by T, so the window stays non-empty."
+    (with-default-read calendars id NO-CALENDAR
+      { "kind" := kind, "anchor" := anchor, "period" := period, "weekday" := wd, "seconds" := secs }
+      (let ((w (if (= kind CAL-WEEKLY)
+                   (+ CAL-ON (weekly-window t anchor period))
+                   (if (= kind CAL-MONTHLY)
+                       (+ CAL-ON (monthly-window t wd secs))
+                       { "on": false, "opens": EPOCH, "closes": EPOCH, "draws": EPOCH }))))
+        (if (and (at 'on w) (< (at 'opens w) after))
+            (+
+              { "opens": after }
+              w)
+            w))))
 
   (defun round-key:string (id:string seq:integer) (format "{}|{}" [id seq]))
   (defun ticket-key:string (rk:string rank:integer) (format "{}|{}" [rk rank]))
@@ -621,12 +704,14 @@
     (enforce (>= max-fund (+ seed-cap price))
       "the prize-fund ceiling must exceed the bonus cap by at least one ticket, or no ticket could be sold")
     ; The crank share: what whoever sends the draw is paid, as a part of the fee.
+    ; 0 is allowed (founder, 2026-12-06): the whole fee then goes to revenue and
+    ; the draw pays its sender nothing — anyone may still send it at their own gas.
     ; `bounty-split` is retained and unread (see the raffle schema); it is still
     ; checked to the shape it always had, [recorder drawer] weights not all zero,
     ; so every row written before and after this version has one shape.
     (enforce-unit bounty-share)
-    (enforce (and (> bounty-share 0.0) (<= bounty-share 1.0))
-      "the crank share must be more than 0 and at most 1 of the fee")
+    (enforce (and (>= bounty-share 0.0) (<= bounty-share 1.0))
+      "the crank share must be 0 or more and at most 1 of the fee")
     (enforce (= (length bounty-split) 2)
       "bounty-split must hold two weights: [recorder drawer]")
     (enforce (= 2 (length (filter (lambda (w:integer) (>= w 0)) bounty-split)))
@@ -764,7 +849,10 @@
     \may be set again, and a schedule nobody buys into simply expires."
     (with-read raffles id { "active" := active, "current" := current }
       (enforce active "this raffle is retired — no new rounds open")
-      (let ((t (now-time)))
+      (let ((t (now-time))
+            (kind (with-default-read calendars id NO-CALENDAR { "kind" := k } k)))
+        (enforce (= kind "")
+          "this game runs on its standing calendar — clear the calendar to schedule a round by hand")
         (enforce (> (diff-time opens-at t) 0.0)
           "sales cannot open in the past or at this block's own time")
         (if (= current "")
@@ -788,6 +876,62 @@
           { "next-opens-at": opens-at, "next-closes-at": closes-at, "next-draws-at": draws-at })
         (emit-event (RAFFLE-SCHEDULED id opens-at closes-at draws-at))))
     (format "raffle {} next round: sells {} to {}, draws at {}" [id (iso opens-at) (iso closes-at) (iso draws-at)]))
+
+  ; ---- standing calendars (ADR-C22) ---------------------------------------------
+  ; Each moves only the dates of rounds not yet opened, which `schedule-round` could
+  ; already do; a round selling keeps the dates its first ticket froze.
+
+  (defun set-weekly-calendar:string (id:string anchor:time period:decimal)
+    @doc "Operator: run this game on a weekly-kind standing calendar — a round \
+    \draws at ANCHOR and every PERIOD seconds before and after it, and sells from \
+    \one draw instant to the next. Replaces any window set by `schedule-round`."
+    (with-read raffles id { "active" := active }
+      (enforce active "this raffle is retired — no new rounds open")
+      (enforce (and (>= period MIN-SALES-SECONDS) (<= period MAX-SALES-SECONDS))
+        (format "a calendar period is {} to {} seconds" [MIN-SALES-SECONDS MAX-SALES-SECONDS]))
+      (enforce (= period (dec (floor period))) "a calendar period is whole seconds")
+      ; whole seconds, and the round trip refuses an instant the time library wrapped
+      (enforce (= anchor (time (iso anchor))) "a calendar anchor is a whole-second instant")
+      (let ((lead (diff-time anchor (now-time))))
+        (enforce (and (<= lead MAX-LEAD-SECONDS) (>= lead (- 0.0 MAX-LEAD-SECONDS)))
+          (format "a calendar anchor is within {} seconds of now" [MAX-LEAD-SECONDS])))
+      (with-capability (OPERATOR)
+        (write calendars id
+          { "kind": CAL-WEEKLY, "anchor": anchor, "period": period, "weekday": 0, "seconds": 0 })
+        (update raffles id
+          { "next-opens-at": EPOCH, "next-closes-at": EPOCH, "next-draws-at": EPOCH })
+        (emit-event (CALENDAR-SET id CAL-WEEKLY anchor period 0 0))))
+    (format "raffle {} runs on a weekly calendar: draws at {} and every {} seconds" [id (iso anchor) period]))
+
+  (defun set-monthly-calendar:string (id:string weekday:integer seconds:integer)
+    @doc "Operator: run this game on a monthly-kind standing calendar — a round \
+    \draws on the last ISO WEEKDAY (1 Monday .. 7 Sunday) of each month at SECONDS \
+    \past midnight UTC, and sells from one draw instant to the next. Replaces any \
+    \window set by `schedule-round`."
+    (with-read raffles id { "active" := active }
+      (enforce active "this raffle is retired — no new rounds open")
+      (enforce (and (>= weekday 1) (<= weekday 7))
+        "a calendar weekday is 1 (Monday) to 7 (Sunday)")
+      (enforce (and (>= seconds 0) (< seconds 86400))
+        "a calendar time of day is 0 to 86399 seconds past midnight UTC")
+      (with-capability (OPERATOR)
+        (write calendars id
+          { "kind": CAL-MONTHLY, "anchor": EPOCH, "period": 0.0, "weekday": weekday, "seconds": seconds })
+        (update raffles id
+          { "next-opens-at": EPOCH, "next-closes-at": EPOCH, "next-draws-at": EPOCH })
+        (emit-event (CALENDAR-SET id CAL-MONTHLY EPOCH 0.0 weekday seconds))))
+    (format "raffle {} runs on a monthly calendar: the last weekday {} at {} seconds past midnight UTC" [id weekday seconds]))
+
+  (defun clear-calendar:string (id:string)
+    @doc "Operator: stop this game's standing calendar. From then on a round opens \
+    \only in a window set by `schedule-round`; a round selling is unaffected."
+    (with-read raffles id { "active" := _active }
+      (let ((kind (with-default-read calendars id NO-CALENDAR { "kind" := k } k)))
+        (enforce (!= kind "") "this game has no standing calendar"))
+      (with-capability (OPERATOR)
+        (write calendars id NO-CALENDAR)
+        (emit-event (CALENDAR-CLEARED id))))
+    (format "raffle {} has no standing calendar" [id]))
 
   (defun retire-raffle:string (id:string)
     @doc "Operator: stop NEW rounds of this raffle; a round already selling runs \
@@ -888,37 +1032,46 @@
              (rk (if live current (round-key id (+ seq 1)))))
         ; ---- the FIRST ticket of a round: create it from the schedule --------
         (if live "joining the live round"
-            (let ((new-seq (+ seq 1)))
+            (let* ((new-seq (+ seq 1))
+                   ; ADR-C22: a game with a standing calendar opens the window that
+                   ; contains NOW, computed; a game scheduled by hand uses `next-*`.
+                   ; Read here, for a first ticket only: joining a live round never
+                   ; pays for it.
+                   (cw (calendar-window id t
+                         (if (= current "") EPOCH (at 'closes-at (read rounds current)))))
+                   (woa (if (at 'on cw) (at 'opens cw) noa))
+                   (wca (if (at 'on cw) (at 'closes cw) nca))
+                   (wda (if (at 'on cw) (at 'draws cw) nda)))
               (enforce active "this raffle is retired — no new rounds open")
               ; counted against rounds that sold, which is every round.
               (enforce (or (= rlimit 0) (< rused rlimit))
                 "this raffle has run its last round")
               ; A buyer who arrives after the live round closed sees THAT, not a
               ; missing schedule: the round is over and the next one is not set.
-              (enforce (!= noa EPOCH)
+              (enforce (!= woa EPOCH)
                 (if (= current "")
                     "this raffle has no round scheduled — the operator sets when the next one sells"
                     "sales are closed for this round — the next round is not scheduled yet"))
-              (enforce (>= t noa)
-                (format "sales have not opened yet — they open at {}" [(iso noa)]))
+              (enforce (>= t woa)
+                (format "sales have not opened yet — they open at {}" [(iso woa)]))
               ; The schedule expired unsold: it is never a round, and the raffle
               ; waits for the operator to schedule again.
-              (enforce (< t nca)
-                (format "the scheduled round closed at {} with no ticket sold — the operator must schedule again" [(iso nca)]))
+              (enforce (< t wca)
+                (format "the scheduled round closed at {} with no ticket sold — the operator must schedule again" [(iso wca)]))
               ; A first ticket is refused BEFORE its round is written if the round
               ; it would create is not the one its buyer read: the same digest the
               ; round row is checked against below, taken here from the very values
               ; the insert is about to freeze, so a refused purchase writes nothing.
               (enforce (= expect (terms-digest new-seq gprice grake gtiers numbered gmax gfund
-                                               gbshare noa nca nda))
+                                               gbshare woa wca wda))
                 "this is not the round, or not the terms, this ticket was signed for — read the game again")
               ; The round's beacon, pinned now from the frozen draw instant and
               ; bound only after every schedule check above, so an unscheduled
               ; raffle (EPOCH) reports that, never drand's genesis refusal.
-              (let ((dr (drand-round-for nda)))
+              (let ((dr (drand-round-for wda)))
                 (insert rounds rk
                   { "raffle-id": id, "seq": new-seq
-                  , "opens-at": noa, "closes-at": nca, "draws-at": nda
+                  , "opens-at": woa, "closes-at": wca, "draws-at": wda
                   , "price": gprice, "rake": grake, "tiers": gtiers
                   , "numbered": numbered, "max-tickets": gmax
                   , "max-fund": gfund
@@ -935,7 +1088,7 @@
                   , "seed-bucket": 0.0, "bound": (+ bound bucket)
                   ; consumed: the round after this one needs its own schedule
                   , "next-opens-at": EPOCH, "next-closes-at": EPOCH, "next-draws-at": EPOCH })
-                (emit-event (ROUND-OPENED id new-seq noa nca nda gprice grake bucket dr))
+                (emit-event (ROUND-OPENED id new-seq woa wca wda gprice grake bucket dr))
                 "opened")))
         ; ---- every ticket, first or later: the ROUND's frozen terms ----------
         (with-read rounds rk
@@ -1232,6 +1385,12 @@
              (pr (if (= current "") {} (read rounds current)))
              (live (if (= current "") false
                        (and (= (at 'state pr) "selling") (< t (at 'closes-at pr)))))
+             ; ADR-C22: the window a first ticket would open, exactly as `buy` computes it
+             (cw (if live { "on": false, "opens": EPOCH, "closes": EPOCH, "draws": EPOCH }
+                     (calendar-window id t (if (= current "") EPOCH (at 'closes-at pr)))))
+             (woa (if (at 'on cw) (at 'opens cw) noa))
+             (wca (if (at 'on cw) (at 'closes cw) nca))
+             (wda (if (at 'on cw) (at 'draws cw) nda))
              (s  (if live (at 'seq pr) (+ seq 1)))
              (p  (if live (at 'price pr) gprice))
              (r  (if live (at 'rake pr) grake))
@@ -1240,17 +1399,23 @@
              (mt (if live (at 'max-tickets pr) gmax))
              (mf (if live (at 'max-fund pr) gfund))
              (bs (if live (at 'bounty-share pr) gbshare))
-             (oa (if live (at 'opens-at pr) noa))
-             (ca (if live (at 'closes-at pr) nca))
-             (da (if live (at 'draws-at pr) nda)))
+             (oa (if live (at 'opens-at pr) woa))
+             (ca (if live (at 'closes-at pr) wca))
+             (da (if live (at 'draws-at pr) wda)))
         { "seq": s, "price": p, "rake": r, "tiers": ti, "numbered": nu
         , "max-tickets": mt, "max-fund": mf, "bounty-share": bs
         , "opens-at": oa, "closes-at": ca, "draws-at": da
         , "on-sale": (if live true
                          (and active
                            (and (or (= rlimit 0) (< rused rlimit))
-                             (and (!= noa EPOCH) (and (>= t noa) (< t nca))))))
+                             (and (!= woa EPOCH) (and (>= t woa) (< t wca))))))
         , "expect": (terms-digest s p r ti nu mt mf bs oa ca da) })))
+
+  (defun get-calendar:object{calendar} (id:string)
+    @doc "A game's standing calendar (ADR-C22); kind \"\" when it has none."
+    (with-default-read calendars id NO-CALENDAR
+      { "kind" := k, "anchor" := a, "period" := p, "weekday" := w, "seconds" := sec }
+      { "kind": k, "anchor": a, "period": p, "weekday": w, "seconds": sec }))
 
   (defun get-raffle:object (id:string)
     @doc "A raffle's terms, schedule, bonus bucket and ledger." (read raffles id))
@@ -1301,5 +1466,13 @@
       (create-table rounds)
       (create-table tickets)
       (create-table holdings)
-      (create-table picked-numbers) ]
-    "upgrade complete")
+      (create-table picked-numbers)
+      (create-table calendars) ]
+    ; ADR-C22: the upgrade that adds `calendars` creates it in the SAME transaction,
+    ; because `buy`, `ticket-terms` and `schedule-round` read it. An upgrade must STATE
+    ; the flag as a boolean: a missing or mistyped flag refuses the upgrade rather than
+    ; landing a module whose table does not exist (audit 2026-12-06, finding 1).
+    (let ((flag (if (contains "calendars" (read-msg)) (read-msg "calendars") "missing")))
+      (enforce (or (= flag true) (= flag false))
+        "an upgrade states \"calendars\": true (create the calendars table) or false (it already exists)")
+      (if (= flag true) (create-table calendars) "upgrade complete")))

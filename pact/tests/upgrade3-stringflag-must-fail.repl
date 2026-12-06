@@ -1,0 +1,110 @@
+;; upgrade3-stringflag-must-fail.repl — INVERTED CONTROL: MUST exit 1 with
+;; "an upgrade states \"calendars\"". The live v3 module is upgraded with the flag as the STRING "true"; the module's footer
+;; must REFUSE the upgrade rather than land a module whose calendars table does not exist.
+;; If this file ever exits 0, that guard is gone.
+;; ---- namespaces --------------------------------------------------------------
+(env-data { "ns-admin": ["476f5e8a97ad059ab4a585666252db4cc65404f0dbec9db72257d99fe276ebef"] })
+(begin-tx)
+(module test-ns GOVERNANCE
+  (defcap GOVERNANCE () (enforce-guard (read-keyset "ns-admin")))
+  (defconst NS-GUARD (create-user-guard (succeed)))
+  (defun succeed () true))
+(define-namespace "smartpacts" test-ns.NS-GUARD test-ns.NS-GUARD)
+(define-namespace "free"       test-ns.NS-GUARD test-ns.NS-GUARD)
+(define-namespace "n_48867b242317a0216a67f8c7ca26696b5878e0e3" test-ns.NS-GUARD test-ns.NS-GUARD)
+(commit-tx)
+(env-data {})
+
+;; ---- coin stack ----------------------------------------------------------------
+(begin-tx)
+(load "../vendor/fixtures/fungible-v2.pact")
+(load "../vendor/fixtures/fungible-xchain-v1.pact")
+(load "../vendor/fixtures/coin.pact")
+(create-table coin.coin-table)
+(create-table coin.allocation-table)
+(commit-tx)
+
+;; ---- keysets: admin (upgrade) and operator are different keys ------------------
+(env-data
+  { "admin":    ["476f5e8a97ad059ab4a585666252db4cc65404f0dbec9db72257d99fe276ebef"]
+  , "operator": ["09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987"] })
+(begin-tx)
+(namespace "smartpacts")
+(define-keyset "smartpacts.prize-draw-admin"    (read-keyset "admin"))
+(define-keyset "smartpacts.prize-draw-operator" (read-keyset "operator"))
+(commit-tx)
+
+;; ---- the dependency, as mainnet has it -----------------------------------
+;; Both versions pin the sealed drand verifier, already deployed on mainnet chain 2.
+(env-data { "ns": "free" })
+(env-chain-data { "chain-id": "2", "block-height": 100, "prev-block-hash": "H99"
+                , "block-time": (time "2026-09-10T00:00:00Z"), "sender": "deployer" })
+(begin-tx)
+(load "../vendor/drand.pact")
+(commit-tx)
+
+;; ---- revenue account and personas ---------------------------------------------
+(env-data
+  { "rev": ["a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f0098709b0f41a2f2b3b9f0c8ab6"]
+  , "a":   ["a11ce00000000000000000000000000000000000000000000000000000000001"]
+  , "b":   ["b0b0000000000000000000000000000000000000000000000000000000000002"]
+  , "d":   ["d0000000000000000000000000000000000000000000000000000000000000d1"] })
+(begin-tx)
+(coin.create-account "draw-revenue" (read-keyset "rev"))
+(test-capability (coin.COINBASE))
+(coin.coinbase "k:a11ce00000000000000000000000000000000000000000000000000000000001" (read-keyset "a") 5000.0)
+(coin.coinbase "k:b0b0000000000000000000000000000000000000000000000000000000000002" (read-keyset "b") 5000.0)
+(coin.coinbase "k:d0000000000000000000000000000000000000000000000000000000000000d1" (read-keyset "d") 10.0)
+(commit-tx)
+(env-data {})
+
+;; ---- the LIVE contract, byte-for-byte mainnet's ---------------------------------
+(env-sigs [ { "key": "476f5e8a97ad059ab4a585666252db4cc65404f0dbec9db72257d99fe276ebef", "caps": [] } ])
+(env-data { "ns": "smartpacts", "init": true })
+(begin-tx)
+(load "fixtures/prize-draw-v3-mainnet.pact")
+(smartpacts.prize-draw.initialize "draw-revenue")
+(commit-tx)
+(env-data {})
+
+;; state the live version writes: a round selling across the upgrade, and an armed window nobody bought
+(env-chain-data { "block-height": 400, "block-time": (time "2026-09-20T17:00:00Z") })
+(env-sigs [ { "key": "09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987", "caps": [] } ])
+(begin-tx)
+(smartpacts.prize-draw.create-raffle "live"  1.0 0.05 [0.5 0.5] 0 false 0.0 0 100.0 0.5 [1 1])
+(smartpacts.prize-draw.create-raffle "armed" 1.0 0.05 [0.5 0.5] 0 false 0.0 0 100.0 0.5 [1 1])
+(smartpacts.prize-draw.schedule-round "live"  (time "2026-09-20T17:10:00Z") (time "2026-09-20T17:30:00Z") (time "2026-09-20T17:40:00Z"))
+(smartpacts.prize-draw.schedule-round "armed" (time "2026-09-20T17:10:00Z") (time "2026-09-20T17:30:00Z") (time "2026-09-20T17:40:00Z"))
+(commit-tx)
+(env-chain-data { "block-height": 410, "block-time": (time "2026-09-20T17:15:00Z") })
+(env-sigs [ { "key": "a11ce00000000000000000000000000000000000000000000000000000000001"
+            , "caps": [ (coin.TRANSFER "k:a11ce00000000000000000000000000000000000000000000000000000000001" "m:smartpacts.prize-draw:live" 3.0) ] } ])
+(begin-tx)
+(smartpacts.prize-draw.buy "live" "k:a11ce00000000000000000000000000000000000000000000000000000000001" 3 [] (at 'expect (smartpacts.prize-draw.ticket-terms "live")))
+(commit-tx)
+(env-sigs [])
+
+;; what the live version stored, read whole before the upgrade
+(begin-tx)
+(module snap3 G
+  (defcap G () (enforce false "a test fixture is never upgraded"))
+  (defschema row v:object)
+  (deftable rows:{row})
+  (defun put:string (k:string v:object) (write rows k { "v": v }))
+  (defun got:object (k:string) (at 'v (read rows k))))
+(create-table rows)
+(snap3.put "raffle|live"  (smartpacts.prize-draw.get-raffle "live"))
+(snap3.put "raffle|armed" (smartpacts.prize-draw.get-raffle "armed"))
+(snap3.put "round|live"   (smartpacts.prize-draw.get-round "live" 1))
+(snap3.put "ticket|live"  (smartpacts.prize-draw.get-ticket "live" 1 0))
+(snap3.put "holding|live" (smartpacts.prize-draw.get-holding "live" 1 "k:a11ce00000000000000000000000000000000000000000000000000000000001"))
+(snap3.put "pool|live"    (smartpacts.prize-draw.pool-status "live"))
+(snap3.put "hash"         { "h": (at 'hash (describe-module "smartpacts.prize-draw")) })
+(commit-tx)
+
+(env-sigs [ { "key": "476f5e8a97ad059ab4a585666252db4cc65404f0dbec9db72257d99fe276ebef", "caps": [] } ])
+(env-data { "ns": "smartpacts", "init": false, "calendars": "true" })
+(begin-tx)
+(load "../modules/prize-draw.pact")
+(commit-tx)
+(print "REACHED: the upgrade landed with the flag as the STRING "true" — the guard is gone")

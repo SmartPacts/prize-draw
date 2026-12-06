@@ -1997,11 +1997,11 @@
 (begin-tx)
 (env-sigs [ { "key": "09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987"
             , "caps": [ (smartpacts.prize-draw.OPERATOR) ] } ])
-(expect-failure "CRANK-N1 a crank share of zero is refused — the drawer would end the round for nothing"
-  "the crank share must be more than 0 and at most 1 of the fee"
-  (smartpacts.prize-draw.create-raffle "ck1" 1.0 0.05 [1.0] 0 false 0.0 0 200.0 0.0 [1 1]))
+(expect-failure "CRANK-N1 a NEGATIVE crank share is refused — it would take money from the drawer"
+  "the crank share must be 0 or more and at most 1 of the fee"
+  (smartpacts.prize-draw.create-raffle "ck1" 1.0 0.05 [1.0] 0 false 0.0 0 200.0 -0.000000000001 [1 1]))
 (expect-failure "CRANK-N2 a crank share above the whole fee is refused"
-  "the crank share must be more than 0 and at most 1 of the fee"
+  "the crank share must be 0 or more and at most 1 of the fee"
   (smartpacts.prize-draw.create-raffle "ck2" 1.0 0.05 [1.0] 0 false 0.0 0 200.0 1.01 [1 1]))
 (expect-failure "CRANK-N3 a crank share of more than 12 decimals is refused before any weight is looked at"
   "precision"
@@ -2057,6 +2057,12 @@
 (expect "CRANK-P1c and so is the smallest share the precision allows — the drawer has no minimum"
   "raffle cktiny created"
   (smartpacts.prize-draw.create-raffle "cktiny" 1.0 0.05 [1.0] 0 false 0.0 0 200.0 0.000000000001 [1 1]))
+(expect "CRANK-P0 a crank share of ZERO is accepted (founder, 2026-12-06): the draw pays its sender nothing"
+  "raffle ckzero0 created"
+  (smartpacts.prize-draw.create-raffle "ckzero0" 1.0 0.05 [1.0] 0 false 0.0 0 200.0 0.0 [1 1]))
+(expect "CRANK-P0b and the RE-TERM path accepts it on the same bound — how the live games move to 0"
+  "raffle ckzero0 re-termed for future rounds"
+  (smartpacts.prize-draw.set-terms "ckzero0" 1.0 0.05 [1.0] 0 0.0 0 200.0 0.0 [1 1]))
 (commit-tx)
 (env-sigs [])
 (begin-tx)
@@ -2173,6 +2179,56 @@
   , "pool": (coin.get-balance (smartpacts.prize-draw.pool-account "lop"))
   , "pending": (at 'pending (smartpacts.prize-draw.get-raffle "lop"))
   , "ok": (at 'ok (smartpacts.prize-draw.pool-status "lop")) })
+(commit-tx)
+
+;; ---- (b2) a crank share of ZERO: the drawer is paid nothing, revenue the whole fee ----
+;; `zcs` mirrors `lop` (same schedule, so the same pinned beacon; same 3 tickets
+;; at 20.0 = 60.0, 10% fee = 6.0) with a crank share of 0. Literals again: the
+;; drawer gains 0.0, revenue 6.0, and no BOUNTY-PAID is emitted.
+(env-chain-data { "block-height": 3100000, "block-time": (time "2026-09-15T12:00:00Z") })
+(begin-tx)
+(env-sigs [ { "key": "09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987"
+            , "caps": [ (smartpacts.prize-draw.OPERATOR) ] } ])
+(expect "ZCS-0 a raffle is created with a crank share of 0"
+  "raffle zcs created"
+  (smartpacts.prize-draw.create-raffle "zcs" 20.0 0.10 [1.0] 0 false 0.0 0 200.0 0.0 [1 1]))
+(smartpacts.prize-draw.schedule-round "zcs" (time "2026-09-16T00:00:00Z") (time "2026-09-20T06:00:00Z") (time "2026-09-20T14:00:00Z"))
+(commit-tx)
+(env-chain-data { "block-height": 3100000, "block-time": (time "2026-09-16T00:00:00Z") })
+(env-sigs [ { "key": "7e57000000000000000000000000000000000000000000000000000000000072"
+            , "caps": [ (coin.TRANSFER "k:7e57000000000000000000000000000000000000000000000000000000000072"
+                                       (smartpacts.prize-draw.pool-account "zcs") 60.0) ] } ])
+(begin-tx)
+(smartpacts.prize-draw.buy "zcs" "k:7e57000000000000000000000000000000000000000000000000000000000072" 3 [] (at 'expect (smartpacts.prize-draw.ticket-terms "zcs")))
+(expect "ZCS-1 the round froze the crank share of 0"
+  0.0 (at 'bounty-share (smartpacts.prize-draw.get-round "zcs" 1)))
+(commit-tx)
+(env-sigs [])
+(env-chain-data { "block-height": 3100013, "block-time": (time "2026-09-20T14:02:58Z") })
+(begin-tx)
+(env-events true)
+(let* ((drw0  (coin.get-balance "k:3222200000000000000000000000000000000000000000000000000000000022"))
+       (rev0  (coin.get-balance "draw-revenue"))
+       (res   (smartpacts.prize-draw.draw "zcs" 1 "k:3222200000000000000000000000000000000000000000000000000000000022" (beacons.sig-for "zcs" 1)))
+       (evs   (env-events true)))
+  (expect "ZCS-2 the DRAWER is paid nothing"
+    0.0 (- (coin.get-balance "k:3222200000000000000000000000000000000000000000000000000000000022") drw0))
+  (expect "ZCS-3 revenue takes the WHOLE fee, 6.0"
+    6.0 (- (coin.get-balance "draw-revenue") rev0))
+  (expect "ZCS-4 FEE-PAID reports the fee and a draw bounty of 0"
+    [ ["zcs" 1 6.0 0.0] ]
+    (map (lambda (e:object) (at 'params e))
+         (filter (lambda (e:object) (= (at 'name e) "smartpacts.prize-draw.FEE-PAID")) evs)))
+  (expect "ZCS-5 and no BOUNTY-PAID event is emitted"
+    0 (length (filter (lambda (e:object) (= (at 'name e) "smartpacts.prize-draw.BOUNTY-PAID")) evs))))
+(commit-tx)
+(begin-tx)
+(expect "ZCS-6 the winner took the whole fund (60.0 - 6.0), and the pool empties to the last unit"
+  { "amounts": [54.0], "pool": 0.0, "pending": 0.0, "ok": true }
+  { "amounts": (at 'amounts (smartpacts.prize-draw.get-round "zcs" 1))
+  , "pool": (coin.get-balance (smartpacts.prize-draw.pool-account "zcs"))
+  , "pending": (at 'pending (smartpacts.prize-draw.get-raffle "zcs"))
+  , "ok": (at 'ok (smartpacts.prize-draw.pool-status "zcs")) })
 (commit-tx)
 
 ;; ---- (c) both crank terms FREEZE at the FIRST TICKET -----------------------

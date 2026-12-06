@@ -1,0 +1,219 @@
+;; prize-draw-upgrade3-testing.repl — the THIRD upgrade in place: the version live on
+;; mainnet01 chain 2 since 2026-10-02 (fixtures/prize-draw-v3-mainnet.pact, whose module form is
+;; character-identical to `describe-module` code on chain 2, measured 2026-12-06: 71,362 characters)
+;; is upgraded to pact/modules/prize-draw.pact, which adds standing calendars. This suite proves:
+;;   I.   THE HAZARD: an upgrade that does not create the new `calendars` table refuses every
+;;        first ticket (`buy` reads it) — measured with `"calendars": false` (the flag that says the
+;;        table already exists), in a rolled-back transaction. A MISSING or mistyped flag refuses the
+;;        upgrade itself: upgrade3-noflag-must-fail.repl and upgrade3-stringflag-must-fail.repl;
+;;   II.  the upgrade WITH the flag creates the table in the same transaction: a first ticket
+;;        right after it opens its round;
+;;   III. every row the live version wrote reads back unchanged; a round SELLING across the upgrade
+;;        keeps its pinned beacon, takes a later ticket and settles exactly as previewed;
+;;   IV.  an armed, unsold window survives the upgrade and opens on its first ticket; a calendar set
+;;        afterwards supersedes it;
+;;   V.   the upgrade needs the admin keyset.
+;; No existing table's schema changes; one table is added.
+
+;; ---- namespaces --------------------------------------------------------------
+(env-data { "ns-admin": ["476f5e8a97ad059ab4a585666252db4cc65404f0dbec9db72257d99fe276ebef"] })
+(begin-tx)
+(module test-ns GOVERNANCE
+  (defcap GOVERNANCE () (enforce-guard (read-keyset "ns-admin")))
+  (defconst NS-GUARD (create-user-guard (succeed)))
+  (defun succeed () true))
+(define-namespace "smartpacts" test-ns.NS-GUARD test-ns.NS-GUARD)
+(define-namespace "free"       test-ns.NS-GUARD test-ns.NS-GUARD)
+(define-namespace "n_48867b242317a0216a67f8c7ca26696b5878e0e3" test-ns.NS-GUARD test-ns.NS-GUARD)
+(commit-tx)
+(env-data {})
+
+;; ---- coin stack ----------------------------------------------------------------
+(begin-tx)
+(load "../vendor/fixtures/fungible-v2.pact")
+(load "../vendor/fixtures/fungible-xchain-v1.pact")
+(load "../vendor/fixtures/coin.pact")
+(create-table coin.coin-table)
+(create-table coin.allocation-table)
+(commit-tx)
+
+;; ---- keysets: admin (upgrade) and operator are different keys ------------------
+(env-data
+  { "admin":    ["476f5e8a97ad059ab4a585666252db4cc65404f0dbec9db72257d99fe276ebef"]
+  , "operator": ["09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987"] })
+(begin-tx)
+(namespace "smartpacts")
+(define-keyset "smartpacts.prize-draw-admin"    (read-keyset "admin"))
+(define-keyset "smartpacts.prize-draw-operator" (read-keyset "operator"))
+(commit-tx)
+
+;; ---- the dependency, as mainnet has it -----------------------------------
+;; Both versions pin the sealed drand verifier, already deployed on mainnet chain 2.
+(env-data { "ns": "free" })
+(env-chain-data { "chain-id": "2", "block-height": 100, "prev-block-hash": "H99"
+                , "block-time": (time "2026-09-10T00:00:00Z"), "sender": "deployer" })
+(begin-tx)
+(load "../vendor/drand.pact")
+(commit-tx)
+
+;; ---- revenue account and personas ---------------------------------------------
+(env-data
+  { "rev": ["a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f0098709b0f41a2f2b3b9f0c8ab6"]
+  , "a":   ["a11ce00000000000000000000000000000000000000000000000000000000001"]
+  , "b":   ["b0b0000000000000000000000000000000000000000000000000000000000002"]
+  , "d":   ["d0000000000000000000000000000000000000000000000000000000000000d1"] })
+(begin-tx)
+(coin.create-account "draw-revenue" (read-keyset "rev"))
+(test-capability (coin.COINBASE))
+(coin.coinbase "k:a11ce00000000000000000000000000000000000000000000000000000000001" (read-keyset "a") 5000.0)
+(coin.coinbase "k:b0b0000000000000000000000000000000000000000000000000000000000002" (read-keyset "b") 5000.0)
+(coin.coinbase "k:d0000000000000000000000000000000000000000000000000000000000000d1" (read-keyset "d") 10.0)
+(commit-tx)
+(env-data {})
+
+;; ---- the LIVE contract, byte-for-byte mainnet's ---------------------------------
+(env-sigs [ { "key": "476f5e8a97ad059ab4a585666252db4cc65404f0dbec9db72257d99fe276ebef", "caps": [] } ])
+(env-data { "ns": "smartpacts", "init": true })
+(begin-tx)
+(load "fixtures/prize-draw-v3-mainnet.pact")
+(smartpacts.prize-draw.initialize "draw-revenue")
+(commit-tx)
+(env-data {})
+
+;; state the live version writes: a round selling across the upgrade, and an armed window nobody bought
+(env-chain-data { "block-height": 400, "block-time": (time "2026-09-20T17:00:00Z") })
+(env-sigs [ { "key": "09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987", "caps": [] } ])
+(begin-tx)
+(smartpacts.prize-draw.create-raffle "live"  1.0 0.05 [0.5 0.5] 0 false 0.0 0 100.0 0.5 [1 1])
+(smartpacts.prize-draw.create-raffle "armed" 1.0 0.05 [0.5 0.5] 0 false 0.0 0 100.0 0.5 [1 1])
+(smartpacts.prize-draw.schedule-round "live"  (time "2026-09-20T17:10:00Z") (time "2026-09-20T17:30:00Z") (time "2026-09-20T17:40:00Z"))
+(smartpacts.prize-draw.schedule-round "armed" (time "2026-09-20T17:10:00Z") (time "2026-09-20T17:30:00Z") (time "2026-09-20T17:40:00Z"))
+(commit-tx)
+(env-chain-data { "block-height": 410, "block-time": (time "2026-09-20T17:15:00Z") })
+(env-sigs [ { "key": "a11ce00000000000000000000000000000000000000000000000000000000001"
+            , "caps": [ (coin.TRANSFER "k:a11ce00000000000000000000000000000000000000000000000000000000001" "m:smartpacts.prize-draw:live" 3.0) ] } ])
+(begin-tx)
+(smartpacts.prize-draw.buy "live" "k:a11ce00000000000000000000000000000000000000000000000000000000001" 3 [] (at 'expect (smartpacts.prize-draw.ticket-terms "live")))
+(commit-tx)
+(env-sigs [])
+
+;; what the live version stored, read whole before the upgrade
+(begin-tx)
+(module snap3 G
+  (defcap G () (enforce false "a test fixture is never upgraded"))
+  (defschema row v:object)
+  (deftable rows:{row})
+  (defun put:string (k:string v:object) (write rows k { "v": v }))
+  (defun got:object (k:string) (at 'v (read rows k))))
+(create-table rows)
+(snap3.put "raffle|live"  (smartpacts.prize-draw.get-raffle "live"))
+(snap3.put "raffle|armed" (smartpacts.prize-draw.get-raffle "armed"))
+(snap3.put "round|live"   (smartpacts.prize-draw.get-round "live" 1))
+(snap3.put "ticket|live"  (smartpacts.prize-draw.get-ticket "live" 1 0))
+(snap3.put "holding|live" (smartpacts.prize-draw.get-holding "live" 1 "k:a11ce00000000000000000000000000000000000000000000000000000000001"))
+(snap3.put "pool|live"    (smartpacts.prize-draw.pool-status "live"))
+(snap3.put "hash"         { "h": (at 'hash (describe-module "smartpacts.prize-draw")) })
+(commit-tx)
+
+;; ---- V. the upgrade needs the admin keyset -----------------------------------------
+(env-sigs [ { "key": "09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987", "caps": [] } ])
+(begin-tx)
+(expect-failure "U3-AUTH the operator key does not pass the admin keyset the upgrade enforces"
+  "Keyset failure"
+  (enforce-guard (keyset-ref-guard "smartpacts.prize-draw-admin")))
+(rollback-tx)
+
+;; ---- I. THE HAZARD, measured and rolled back -------------------------------------------
+(env-chain-data { "block-height": 412, "block-time": (time "2026-09-20T17:16:00Z") })
+(env-sigs [ { "key": "476f5e8a97ad059ab4a585666252db4cc65404f0dbec9db72257d99fe276ebef", "caps": [] }
+          , { "key": "b0b0000000000000000000000000000000000000000000000000000000000002"
+            , "caps": [ (coin.TRANSFER "k:b0b0000000000000000000000000000000000000000000000000000000000002" "m:smartpacts.prize-draw:armed" 1.0) ] } ])
+(env-data { "ns": "smartpacts", "init": false, "calendars": false })
+(begin-tx)
+(load "../modules/prize-draw.pact")
+(expect-failure "U3-HAZARD an upgrade that wrongly states the table exists leaves the table missing: every first ticket is refused"
+  "calendars not found"
+  (smartpacts.prize-draw.buy "armed" "k:b0b0000000000000000000000000000000000000000000000000000000000002" 1 [] (at 'expect (smartpacts.prize-draw.ticket-terms "armed"))))
+(rollback-tx)
+(env-sigs [])
+(env-data {})
+(begin-tx)
+(expect "U3-HAZARD-b the rollback restored the live module: its hash is the one read before"
+  (at 'h (snap3.got "hash"))
+  (at 'hash (describe-module "smartpacts.prize-draw")))
+(commit-tx)
+
+;; ===========================================================================
+;; THE UPGRADE: the new source over the live module, init false, calendars true.
+;; ===========================================================================
+(env-sigs [ { "key": "476f5e8a97ad059ab4a585666252db4cc65404f0dbec9db72257d99fe276ebef", "caps": [] } ])
+(env-data { "ns": "smartpacts", "init": false, "calendars": true })
+(begin-tx)
+(load "../modules/prize-draw.pact")
+(expect "U3-TABLE the same transaction created the calendars table: it reads (no game has a calendar yet)"
+  "" (at 'kind (smartpacts.prize-draw.get-calendar "armed")))
+(commit-tx)
+(env-sigs [])
+(env-data {})
+;; the beacon table's `sig-for` reads the module, so it loads AFTER the upgrade (its call pins the hash)
+(begin-tx)
+(load "fixtures/beacons.repl")
+(commit-tx)
+
+;; ---- III. rows, the selling round, its settlement ---------------------------------------
+(begin-tx)
+(expect "U3-ROWS every row the live version wrote reads back unchanged, every field"
+  [ (snap3.got "raffle|live") (snap3.got "raffle|armed") (snap3.got "round|live") (snap3.got "ticket|live")
+    (snap3.got "holding|live") (snap3.got "pool|live") ]
+  [ (smartpacts.prize-draw.get-raffle "live") (smartpacts.prize-draw.get-raffle "armed") (smartpacts.prize-draw.get-round "live" 1)
+    (smartpacts.prize-draw.get-ticket "live" 1 0)
+    (smartpacts.prize-draw.get-holding "live" 1 "k:a11ce00000000000000000000000000000000000000000000000000000000001")
+    (smartpacts.prize-draw.pool-status "live") ])
+(expect "U3-PIN the round selling across the upgrade keeps the drand round its first ticket pinned"
+  (smartpacts.prize-draw.drand-round-for (time "2026-09-20T17:40:00Z"))
+  (at 'decide-height (smartpacts.prize-draw.get-round "live" 1)))
+(commit-tx)
+
+(env-chain-data { "block-height": 420, "block-time": (time "2026-09-20T17:25:00Z") })
+(env-sigs [ { "key": "b0b0000000000000000000000000000000000000000000000000000000000002"
+            , "caps": [ (coin.TRANSFER "k:b0b0000000000000000000000000000000000000000000000000000000000002" "m:smartpacts.prize-draw:live" 1.0)
+                      , (coin.TRANSFER "k:b0b0000000000000000000000000000000000000000000000000000000000002" "m:smartpacts.prize-draw:armed" 1.0) ] } ])
+(begin-tx)
+(expect "U3-JOIN the round selling across the upgrade takes a later ticket with its digest"
+  "bought 1 ticket(s) in live round 1"
+  (smartpacts.prize-draw.buy "live" "k:b0b0000000000000000000000000000000000000000000000000000000000002" 1 [] (at 'expect (smartpacts.prize-draw.ticket-terms "live"))))
+;; IV. the armed window survives and opens on its first ticket, exactly as hand-set
+(expect "U3-ARMED the window armed before the upgrade opens on its first ticket after it"
+  "bought 1 ticket(s) in armed round 1"
+  (smartpacts.prize-draw.buy "armed" "k:b0b0000000000000000000000000000000000000000000000000000000000002" 1 [] (at 'expect (smartpacts.prize-draw.ticket-terms "armed"))))
+(expect "U3-ARMED-b with the dates set by hand"
+  [(time "2026-09-20T17:10:00Z") (time "2026-09-20T17:30:00Z") (time "2026-09-20T17:40:00Z")]
+  (let ((r (smartpacts.prize-draw.get-round "armed" 1))) [(at 'opens-at r) (at 'closes-at r) (at 'draws-at r)]))
+(commit-tx)
+
+(env-chain-data { "block-height": 430, "block-time": (time "2026-09-20T17:45:00Z") })
+(env-sigs [])
+(begin-tx)
+(let* ((sig (beacons.sig-for "live" 1))
+       (p   (smartpacts.prize-draw.preview "live" 1 sig))
+       (out (smartpacts.prize-draw.draw "live" 1 "k:d0000000000000000000000000000000000000000000000000000000000000d1" sig))
+       (r   (smartpacts.prize-draw.get-round "live" 1)))
+  (expect "U3-DRAW the round selling across the upgrade settles exactly as previewed, from its pinned beacon"
+    { "ranks": (at 'ranks p), "amounts": (at 'amounts p), "seed": (at 'draw-seed p), "state": "drawn" }
+    { "ranks": (at 'ranks r), "amounts": (at 'amounts r), "seed": (at 'draw-seed r), "state": (at 'state r) })
+  (expect "U3-DRAW-b its pool is empty and conservation holds" { "balance": 0.0, "ok": true }
+    (let ((s (smartpacts.prize-draw.pool-status "live"))) { "balance": (at 'balance s), "ok": (at 'ok s) })))
+(commit-tx)
+
+;; IV-b. a calendar set after the upgrade on a game with an armed window supersedes it
+(env-sigs [ { "key": "09b0f41a2f2b3b9f0c8ab6a1e0c1a4d1b1f0e2c3a4958677a5b4c3d2e1f00987", "caps": [ (smartpacts.prize-draw.OPERATOR) ] } ])
+(begin-tx)
+(smartpacts.prize-draw.schedule-round "live" (time "2026-09-21T00:00:00Z") (time "2026-09-27T14:00:00Z") (time "2026-09-27T14:00:00Z"))
+(smartpacts.prize-draw.set-weekly-calendar "live" (time "2026-09-27T14:00:00Z") 604800.0)
+(expect "U3-CAL a calendar set after the upgrade clears the armed window and offers the computed one, opening no earlier than round 1 closed (17:30)"
+  { "next": (time "1970-01-01T00:00:00Z"), "opens": (time "2026-09-20T17:30:00Z"), "closes": (time "2026-09-27T14:00:00Z"), "on-sale": true }
+  (let ((g (smartpacts.prize-draw.get-raffle "live")) (x (smartpacts.prize-draw.ticket-terms "live")))
+    { "next": (at 'next-opens-at g), "opens": (at 'opens-at x), "closes": (at 'closes-at x), "on-sale": (at 'on-sale x) }))
+(commit-tx)
+
+(print "prize-draw third-upgrade suite complete")
