@@ -6,13 +6,16 @@ the same things in plain language.
 
 **How to read it.** Every property names the tests that fail if it is violated — the labels are
 the first argument of `expect` / `expect-failure` / `expect-that` in
-[`pact/tests/`](../pact/tests/), and `pact/tests/run-tests.sh` runs all seven suites. A statement
+[`pact/tests/`](../pact/tests/), and `pact/tests/run-tests.sh` runs all nine suites and the two
+inverted controls. A statement
 with no named test is marked as a claim. Functions are cited by name rather than line number, because names do not drift. Where the
 words here and the code differ, the code is right — and please [tell us](../SECURITY.md).
 
 Deployed identity: namespace `n_48867b242317a0216a67f8c7ca26696b5878e0e3`, module `prize-draw`,
-chain 2, module hash `iOQQPMLIE-2igYcP1AX3qWqVeNImhjVRi4s33CVPiEU` since the second upgrade in place, of
-2026-10-02 (block 7279034, request key `73n0HFjarozPhK6TMrtYTZyJHZ8SUoYTshBtMumNSdQ`). Before it:
+chain 2, module hash `Cp_QhQgdvHLWvtSeHQnfDTpqyUN00yR5bLBfA9oscI4` since the third upgrade in place, of
+2026-12-06 (block 7468447, request key `3vaiK5m0T3Oj0dfUAICCAKURJGBHCSGzRVhGxQRB1lM`). Before it:
+`iOQQPMLIE-2igYcP1AX3qWqVeNImhjVRi4s33CVPiEU` from the second upgrade of 2026-10-02 (block 7279034,
+request key `73n0HFjarozPhK6TMrtYTZyJHZ8SUoYTshBtMumNSdQ`),
 `ROPuVZ3uzJ2LOLdW-18obFpmmg7XehIV_sQ5H7Taw-s` from the first upgrade of 2026-09-30 (block 7274939,
 request key `qJ_h9Bl4iYHrTk_2PVc37a-Ua82e4lu11pOswqzwZfg`), and `r1ecwafNL89gBUcstQ5GY4edqGOXq3HMWied_rOOhaI`. The hash excludes comments;
 [VERIFY.md](../VERIFY.md) checks the stored `(module …)` form byte for byte. The module imports one
@@ -21,7 +24,7 @@ name and pinned to its code hash `Y07t-duJmkXkcGth0TfBRg3ThbNR-uh9PdNUd1MKHBQ`; 
 [`pact/vendor/drand.pact`](../pact/vendor/drand.pact), its governance is `(enforce false …)`, so it
 can never be upgraded, and it holds no tables, no capabilities and no funds.
 
-**What the upgrade changed.** Under the previous version a round was decided by the hash of a
+**What the first upgrade changed.** Under the first version a round was decided by the hash of a
 Kadena block: anyone opened the draw at the draw instant, that fixed three candidate blocks, and
 the first of them recorded in the `free.block-history` contract decided the round, with part of
 the fee paid to whoever had recorded it. Two rounds were drawn that way — `pilot-1` round 1 by
@@ -32,6 +35,15 @@ reason (§2). Under the current version those two fields hold a **drand round** 
 every round opened after the upgrade; `preview`, `draw-status`, `draw` and `escape` refuse a
 settled round, so the old values are never read as drand rounds. No schema changed. Pinned by
 upgrade `OLD-1`..`OLD-14`, `PREVIEW-OLD-a`, `PREVIEW-OLD`, `NEW-1`..`NEW-4` (§10).
+
+**What the third upgrade added.** Standing calendars (§2b) and a crank share of 0 (§2). It adds
+one table, `calendars`, and changes no existing table or field. Because `buy`, `ticket-terms` and
+`schedule-round` read that table, the upgrade creates it in the same transaction: the module's
+footer requires the transaction data to state `"calendars"` as a boolean — `true` creates the
+table, `false` says it already exists — and refuses the whole upgrade if the flag is missing or is
+not a boolean. Pinned by upgrade3 `U3-TABLE`, `U3-HAZARD`, `U3-HAZARD-b` and the two inverted
+controls `upgrade3-noflag-must-fail.repl` and `upgrade3-stringflag-must-fail.repl`, which must exit
+1 with the footer's refusal (§10).
 
 ## 1. Shape
 
@@ -56,10 +68,12 @@ Roles and authority:
   keyset. The upgrade itself needs this keyset and nothing else: upgrade `UPG-1`, `UPG-1b`,
   `UPG-2`, `UPG-2b`.
 - **OPERATOR** — `<ns>.prize-draw-operator` (**any 1 of** the same 3 keys): `create-raffle`,
-  `set-terms`, `schedule-round`, `retire-raffle`, `seed-raffle`. Cannot move player money, cannot
+  `set-terms`, `schedule-round`, `set-weekly-calendar`, `set-monthly-calendar`, `clear-calendar`,
+  `retire-raffle`, `seed-raffle`. Cannot move player money, cannot
   upgrade, cannot reach a live round's frozen terms or its pinned drand round. Pinned by unit
   `OPERATOR-CANNOT-UPGRADE`, `OPERATOR-1`, `AUTH-1`..`AUTH-3`, `POOL-ISOLATION-3`, `DECIDE-4`,
-  vision `VISION-INFLUENCE-1i`..`VISION-INFLUENCE-1k`. **Any one of the three keys can also
+  vision `VISION-INFLUENCE-1i`..`VISION-INFLUENCE-1k`, calendar `CAL-W-N9`, `CAL-M-N6`, `CAL-C-N3`,
+  `CAL-S-1`. **Any one of the three keys can also
   redefine the operator keyset** — replacing the other two — because redefining an existing keyset
   checks only that keyset's own rule (measured on mainnet by read-only dry run). Keysets live
   outside the module, so a freeze does not end this; a claim about the platform, not a property
@@ -67,8 +81,8 @@ Roles and authority:
 - **Buyers** — any account whose name does not start with `m:`. The first buyer of a round creates
   it and chooses nothing: the round's terms, instants and drand round are the game's as they stand.
   Pinned by unit `OPEN-*`, `BUY-N7`.
-- **Anyone** — `draw`, `preview`, `draw-status`, `decidable`, `ticket-terms`, `escape`,
-  `claim-escape`. The sender
+- **Anyone** — `draw`, `preview`, `draw-status`, `decidable`, `ticket-terms`, `get-calendar`,
+  `escape`, `claim-escape`. The sender
   signs only for gas; every payout inside is installed by the contract for amounts it derives from
   stored rows. Pinned by unit `BEACON-3`, `ESCAPE-2`, vision `VISION-INFLUENCE-2d`.
 
@@ -96,7 +110,7 @@ internal attack suite that is not yet published; the public suites do not cover 
 | seed-cap | 0..100,000, 12 decimals | unit `CREATE-15` (the upper bound; the lower bound and the decimal limit are not pinned) |
 | rounds-limit | ≥ 0; 0 runs forever | unit `CREATE-15b` (the bound); `ROUNDS-LIMIT-*`, `LIMIT2-*` (retiring) |
 | max-fund | > 0, ≤ 100,000, and ≥ seed-cap + price | unit `CEIL-N1`..`CEIL-N4` |
-| bounty-share (the crank share) | > 0, ≤ 1 of the fee, 12 decimals | unit `CRANK-N1`..`CRANK-N3`, `CRANK-P1`, `CRANK-P1c` |
+| bounty-share (the crank share) | 0 ≤ share ≤ 1 of the fee, 12 decimals; at 0 the whole fee goes to revenue and the draw pays its sender nothing | unit `CRANK-N1`..`CRANK-N3`, `CRANK-P0`, `CRANK-P0b`, `CRANK-P1`, `CRANK-P1c`, `ZCS-0`..`ZCS-6` |
 | bounty-split | two integer weights, each ≥ 0, not both zero — **validated, stored, frozen into each round, and read by no settlement** (below) | unit `CRANK-N4`..`CRANK-N7`, `CRANK-N10`, `CRANK-N11`, `CRANK-P1b`, `LOP-0`, `LOP-1`, `LOP-2` |
 | id | 1..32 chars, no `:` or `\|`, no character at or below the space (space, tab, newline, every C0 control), and a name coin will accept as this game's pool account (`validate-id`) | unit `CREATE-1`..`CREATE-3f` |
 
@@ -116,12 +130,16 @@ game's own `max-fund`.
 
 ### 2a. The schedule (`schedule-round`)
 
-Dates are per **round**. The operator names the next round's three instants of the chain's clock —
+Dates are per **round**. A game is scheduled either by hand, below, or by a standing calendar
+(§2b); never both — `schedule-round` is refused while a calendar stands. By hand, the operator names
+the next round's three instants of the chain's clock —
 sales open, sales close, draw — and that round's first ticket freezes them; until then the schedule
-may be set again, and a schedule nobody buys into simply expires at its close. **Each round needs
-its own `schedule-round`**: the first ticket consumes the schedule, and nothing re-arms it. The
+may be set again, and a schedule nobody buys into simply expires at its close. **A hand-scheduled
+round needs its own `schedule-round`**: the first ticket consumes the schedule, and nothing re-arms it. The
 draw instant also fixes which drand beacon decides the round (§3.2): `drand-round-for` is public
-and pure, so anyone can compute a round's beacon from its published schedule.
+and pure, so anyone can compute a round's beacon from its published schedule. Pinned for the
+calendar exclusion by calendar `CAL-S-N1`, `CAL-C-4`, `CAL-C-5`; a game without a calendar
+behaves as before by calendar `CAL-H-1`..`CAL-H-3`.
 
 Bounds, checked two-sided in seconds because `diff-time` wraps silently: `opens-at` strictly after
 the scheduling block's time and at most `MAX-LEAD-SECONDS` (365 days) ahead; `closes-at − opens-at`
@@ -131,10 +149,46 @@ close); and a next round may not open before the round now selling closes. The c
 `SCHED-B*`, `SCHED-N*`, `TIME-PREV-*`, `EXPIRE-*`, vision `VISION-CAL-*` (including
 `VISION-CAL-WRAP-*`: an instant past the int64 edge is refused on both sides).
 
+### 2b. Standing calendars (`set-weekly-calendar`, `set-monthly-calendar`, `clear-calendar`)
+
+A game may instead carry one row in the `calendars` table, and then nothing has to arm its next
+round: the window a first ticket opens is **computed** from the chain's clock and the rule
+(`calendar-window`), the same way in `buy` and in `ticket-terms`. Two kinds:
+
+- **weekly** (`set-weekly-calendar id anchor period`) — the draw instants are `anchor + k × period`
+  for every integer k. `period` is whole seconds in 600..31,536,000 (`MIN-SALES-SECONDS` ..
+  `MAX-SALES-SECONDS`); `anchor` is a whole-second instant within 365 days of the clock, either side
+  (`MAX-LEAD-SECONDS`). Arithmetic in `weekly-window`.
+- **monthly** (`set-monthly-calendar id weekday seconds`) — the draw instant is the last ISO
+  `weekday` (1 Monday .. 7 Sunday) of each month at `seconds` (0..86,399) past midnight UTC.
+  Arithmetic in `monthly-window` and `last-weekday-of`.
+
+A window sells from one draw instant to the next and draws at its close (`closes-at = draws-at`),
+so consecutive windows meet with no gap and no overlap: at a draw instant the closing window has
+ended and the next has begun. A window nobody buys into passes with no round, no draw and no
+refund, and the round numbers skip nothing. A window never opens before the game's previous round
+closed, so a calendar set or changed while a round sells cannot record the next round as opening
+before that one closed. Setting either kind replaces any hand-set window (`next-*` are cleared);
+changing or clearing a calendar never moves a round already selling, whose instants its first
+ticket froze. `clear-calendar` writes an empty row (kind `""`; Pact has no delete) and returns the
+game to hand scheduling; it is refused on a game with no calendar. Setting a calendar is refused on
+a retired or unknown game. `get-calendar` reads the row, kind `""` when there is none. Every buy
+still states the digest of the window it was signed for (§3 step 1).
+
+Pinned by calendar `CAL-W-N1`..`CAL-W-N9`, `CAL-M-N1`..`CAL-M-N6`, `CAL-C-N1`..`CAL-C-N3` (every
+refusal, with its message), `CAL-W-1`..`CAL-W-2`, `CAL-M-1`..`CAL-M-3` (the arithmetic, against
+dates computed independently, month and year boundaries and a leap February included),
+`CAL-VISION-1`..`CAL-VISION-3` (no gap, no overlap, at every sampled instant), `CAL-B-1`..`CAL-B-8`
+(a first ticket opens the computed window, pins its drand round and is drawn with a genuine beacon;
+an empty week leaves no round), `CAL-D-N1` (a purchase signed for one window never opens the next),
+`CAL-S-1`, `CAL-S-1b`, `CAL-C-1`..`CAL-C-5`, `CAL-MV-1`..`CAL-MV-3` (a change mid-round), and
+upgrade3 `U3-ARMED`, `U3-ARMED-b`, `U3-CAL`.
+
 ## 3. A round's life
 
 1. **First ticket** (`buy`). When no round is selling, a buy after the scheduled sales instant and
-   before its close creates the round: terms and instants frozen from the game as they stand that
+   before its close — for a game on a standing calendar, the computed window that contains the
+   clock (§2b) — creates the round: terms and instants frozen from the game as they stand that
    moment, the whole waiting bonus bound to it, the schedule consumed, the drand round pinned
    (next step), `ROUND-OPENED` emitted before `TICKETS-BOUGHT`. Refused on a retired game, a spent
    rounds-limit, no schedule, before the sales instant, or a schedule that already closed. Every
@@ -342,13 +396,15 @@ admin override in §1 sits outside these rules until the module is frozen.) Pinn
   `ESC2-B-N1`, `ESC2-A-1`, `ESC2-B-1`.
 - **The admin override**, until the freeze (§1): unchanged by the upgrade.
 
-The crank share is bounded (`bounty-share` > 0 and ≤ 1 of the fee) and goes whole to the drawer;
-`1.0` sends the whole fee to whoever draws and nothing to revenue (unit `ALLREC-2`, `ALLREC-7`).
+The crank share is bounded (`bounty-share` ≥ 0 and ≤ 1 of the fee) and goes whole to the drawer;
+`1.0` sends the whole fee to whoever draws and nothing to revenue (unit `ALLREC-2`, `ALLREC-7`), and
+`0` sends the whole fee to revenue and nothing to whoever draws, with no `BOUNTY-PAID` event — the
+draw is then still open to anyone, at their own gas (unit `ZCS-2`..`ZCS-5`).
 The share is protected by operator key custody, not by the contract; the fee destination can be
 changed only through the admin override.
 
 **While the module is not frozen**, GOVERNANCE can publish a new version of it — as it did on
-2026-09-30 — and, as module admin, move money out of any pool and rewrite any stored row (§1).
+2026-09-30, 2026-10-02 and 2026-12-06 — and, as module admin, move money out of any pool and rewrite any stored row (§1).
 Every property on this page describes the contract as deployed and is subject to that. Freezing
 ends that power permanently; the operator keyset's ability to redefine itself is not ended by a
 freeze.
@@ -373,26 +429,32 @@ share a mistake by unit `DECIDE-1b`, `DECIDE-1c`, upgrade `UPG-3`.
 ## 9. Events
 
 `INITIALIZED` (at setup, carrying the fee destination) · `RAFFLE-CREATED` · `RAFFLE-RETERMED` ·
-`RAFFLE-RETIRED` · `RAFFLE-SCHEDULED` · `RAFFLE-SEEDED` · `ROUND-OPENED` (at the first ticket: the
+`RAFFLE-RETIRED` · `RAFFLE-SCHEDULED` · `RAFFLE-SEEDED` · `CALENDAR-SET` (the kind and its rule) ·
+`CALENDAR-CLEARED` · `ROUND-OPENED` (at the first ticket: the
 three instants, frozen price, rake and bonus, and last the pinned drand round) · `TICKETS-BOUGHT` ·
 `DRAWN` (the seed, the drand round that decided it, the ticket count, ranks, amounts and accounts)
 · `WINNER-PAID` · `FEE-PAID` (the fee and the crank share carved out of it) · `BOUNTY-PAID` (one
 role only, `draw`) · `ESCAPED` (the drand round nobody drew with, and the money booked) ·
 `ESCAPE-PAID`. There is no `DRAW-OPENED` any more. Pinned by unit `OPEN-2`, `BUY-1b`, `DECIDE-1`,
 `DRAW-5b`..`DRAW-5e`, `BOUNTY-4`, `CRANK-E1`, `CRANK-E2`, `SCHED-1b`, `ESCAPE-2b`, `ZERO-FEE-4`,
-`LOP-6`, `LOP-7`, `ZREC-6`, `ALLREC-5`, `ALLREC-6`, vision `VISION-INFLUENCE-3`;
+`LOP-6`, `LOP-7`, `ZREC-6`, `ALLREC-5`, `ALLREC-6`, `ZCS-4`, `ZCS-5`, vision `VISION-INFLUENCE-3`,
+calendar `CAL-W-1b`, `CAL-C-1b`, `CAL-B-1b`;
 **`ESCAPE-PAID`, `RAFFLE-RETIRED` and `RAFFLE-SEEDED` are emitted but no public test names them**
 — a claim, checked against the code.
 
 ## 10. Evidence
 
-**Tests.** `pact/tests/run-tests.sh` runs seven suites — unit 447, vision 89, worst case 33,
-revenue 11, frozen 12, upgrade 32 and upgrade2 10 printed assertions (634 in all; more assertion
-forms exist, some inside `let` bodies that the REPL does not print) — after a static gate over every
-file, a check that no `or`/`and`/`+` takes three operands, a check that no `expect-failure` was
-written with too few arguments to assert why it failed, and a check that the frozen-module fixture
-is this module with only its governance replaced. Each suite is scored by its exit code, not by
-searching its output. CI runs the same command on every push. Every scenario that draws does so
+**Tests.** `pact/tests/run-tests.sh` runs nine suites — unit 453, vision 89, worst case 33,
+revenue 11, frozen 12, upgrade 32, upgrade2 10, upgrade3 11 and calendar 54 printed assertions (705
+in all; more assertion forms exist, some inside `let` bodies that the REPL does not print) — after a
+static gate over every file, a check that no `or`/`and`/`+` takes three operands, a check that no
+`expect-failure` was written with too few arguments to assert why it failed, and a check that the
+frozen-module fixture is this module with only its governance replaced. Each suite is scored by its
+exit code, not by searching its output. It then runs two **inverted controls**,
+`upgrade3-noflag-must-fail.repl` and `upgrade3-stringflag-must-fail.repl`: each replays the third
+upgrade with its `"calendars"` flag missing, or given as the string `"true"`, and must exit 1 with
+the footer's refusal ("an upgrade states …"); exit 0, or a failure for any other reason, fails the
+run. CI runs the same command on every push. Every scenario that draws does so
 with a **genuine drand `evmnet` beacon** kept in `pact/tests/fixtures/beacons.repl`, one per drand
 round a scenario pins; the suites' clocks are therefore set in the past, because a beacon for a
 future round does not exist yet, and a hand-typed or altered entry makes its draw abort rather
@@ -415,9 +477,23 @@ upgrade transaction's first form loaded verbatim from `ops/mainnet-deploy/upgrad
 passes on mainnet's shape (`PRE-OK`) and refuses a state with a round the old code opened — the
 hazard it exists for (`HAZARD-1`..`HAZARD-5`).
 
+**The third-upgrade suite**, `pact/tests/prize-draw-upgrade3-testing.repl`, loads the version live
+from 2026-10-02 to 2026-12-06 (`pact/tests/fixtures/prize-draw-v3-mainnet.pact`, whose module form
+is character-identical to the `describe-module` code chain 2 held in that period, 71,362
+characters), opens a round that is selling across the upgrade and arms a window nobody bought,
+snapshots every row, and checks: an upgrade with `"calendars": false` leaves the table missing and
+every first ticket refused, and is rolled back (`U3-HAZARD`, `U3-HAZARD-b`); the upgrade with
+`"calendars": true` creates the table in the same transaction (`U3-TABLE`); every old row reads back
+unchanged, and the selling round keeps its pinned drand round, takes a later ticket and settles
+exactly as previewed (`U3-ROWS`, `U3-PIN`, `U3-JOIN`, `U3-DRAW`, `U3-DRAW-b`); the armed window
+opens on its first ticket with its hand-set dates, and a calendar set afterwards supersedes it
+(`U3-ARMED`, `U3-ARMED-b`, `U3-CAL`); the upgrade needs the admin keyset (`U3-AUTH`).
+**The calendar suite**, `pact/tests/prize-draw-calendar-testing.repl`, is §2b's evidence.
+
 **Gas** (the worst-case suite, Pact 5.4 REPL table gas model, measured on this working tree —
 mined gas on mainnet runs higher, e.g. opening the pilot's draw under the previous version cost 212
-against 125 in the REPL): schedule a round 145 · first ticket 798 · 50-ticket purchase 3,094 · draw
+against 125 in the REPL): schedule a round 145 · first ticket 798 (812 on a weekly calendar, 828 on
+a monthly one — measured by the calendar suite, `CAL-G-1`) · 50-ticket purchase 3,094 · draw
 at ten prizes with the beacon verified in the transaction, drawer a winner, eleven transfers 4,174 ·
 the same with a non-winning drawer, twelve transfers 4,321 · escape with 51 tickets and the dust
 swept 391 · refund one account 376 — all far below the 150,000-per-transaction limit. The
@@ -439,10 +515,13 @@ with that added (worst case `WORST-3d2`, `WORST-3`, `WORST-3d`, `WORST-1a2`, `WO
 | the Grand Opening, created with its schedule and bonus | 7243001 | `PsZtiJ4On1jwiODmzHpLdZcMLWc90Ccsddk54if1CgM` | 776 |
 | upgrade in place to the drand version (the precondition form plus the module) | 7274939 | `qJ_h9Bl4iYHrTk_2PVc37a-Ua82e4lu11pOswqzwZfg` | 101,271 |
 | second upgrade in place: a purchase states its round (the module alone) | 7279034 | `73n0HFjarozPhK6TMrtYTZyJHZ8SUoYTshBtMumNSdQ` | 66,289 |
+| third upgrade in place: standing calendars and a crank share of 0 (the module with `"calendars": true`, then one read of the new table) | 7468447 | `3vaiK5m0T3Oj0dfUAICCAKURJGBHCSGzRVhGxQRB1lM` | 79,540 |
+| four games put on standing calendars | 7468467 | `ksG12aHOuGmRsea8HFp3GJ2XQIF-R3bTRCptdPJBkig` | 996 |
 
 The two rounds drawn before the upgrade are worked through, with their deciding blocks
-(7241467 and 7266386) and the previous version's seed recipe, in [games/](../games/). No round has
-yet been drawn from a drand beacon on mainnet.
+(7241467 and 7266386) and the previous version's seed recipe, in [games/](../games/). Rounds opened
+since then are drawn from drand beacons — for example `wednesday-draw` round 1, draw instant
+2026-10-14T18:00:00Z, drawn from drand round 21493302 (`get-round`).
 
 ## 11. Known gaps and non-properties
 
@@ -451,7 +530,7 @@ yet been drawn from a drand beacon on mainnet.
 - Instants are shown to the second in the contract's messages; a sub-second instant is enforced
   exactly but printed truncated.
 - A round freezes the game's terms as they stand at its first ticket, and the operator may still
-  change a game nobody has bought into at any moment. Since the second upgrade a purchase signed
+  change a game nobody has bought into at any moment — its terms, its schedule or its calendar. Since the second upgrade a purchase signed
   for the earlier terms is then REFUSED (§3 step 1) rather than landed on the new ones; the
   protection is the abort, not a block on the change, so an operator re-terming repeatedly makes
   first-ticket purchases fail (its own game, nobody's money). It rests on the client stating the
@@ -507,6 +586,10 @@ repeats every one of them, because it is this file with only its governance repl
 | in `preview` | "(review C-1)" | an internal review reference; the refusal it explains is pinned by upgrade `PREVIEW-OLD` and unit `PREVIEW-8b`, `PREVIEW-ESC` |
 | above the `raffle-round` schema | "nothing in settlement ever reads a live raffle field" | it reads live bookkeeping to retire a finished game (§1) |
 | `validate-id`'s error message | "id must not contain a space or a control character" | the C1 controls and some invisible latin1 are accepted (§11) |
+| seven comments and one `@doc` beside the standing-calendar code | a design-record number in parentheses | an internal design record, not published; what it decided is §2b |
+| `calendar-window`'s `@doc` | "(red team, 2026-12-06)" | an internal review reference; the bound it explains is pinned by calendar `CAL-MV-1`..`CAL-MV-3` |
+| the footer's flag check | "(audit 2026-12-06, finding 1)" | an internal review reference; the refusal it explains is pinned by the two inverted controls (§10) |
+| `validate-terms` | "0 is allowed (founder, 2026-12-06)" | the date the zero crank share was decided; the bound is pinned by unit `CRANK-P0`, `CRANK-P0b`, `ZCS-*` (§2) |
 
 The verifier's header in `pact/vendor/drand.pact` — also deployed verbatim and sealed — cites a
 measurement document and a "fleet" from the game it was first written for, neither in this

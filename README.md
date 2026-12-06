@@ -9,8 +9,9 @@ affect a draw is below.
 > ## 🟢 DEPLOYED — Kadena mainnet (mainnet01)
 >
 > - Namespace `n_48867b242317a0216a67f8c7ca26696b5878e0e3`, module `prize-draw`, **chain 2**
-> - Module hash `iOQQPMLIE-2igYcP1AX3qWqVeNImhjVRi4s33CVPiEU` (upgraded in place twice: 2026-09-30, the
->   beacon draw, and 2026-10-02, purchases that state their round — both in [`VERIFY.md`](VERIFY.md) §5)
+> - Module hash `Cp_QhQgdvHLWvtSeHQnfDTpqyUN00yR5bLBfA9oscI4` (upgraded in place three times: 2026-09-30,
+>   the beacon draw; 2026-10-02, purchases that state their round; 2026-12-06, standing calendars —
+>   all in [`VERIFY.md`](VERIFY.md) §5)
 > - The module on chain is **byte for byte** the `(module …)` form in `pact/modules/prize-draw.pact`
 >   — check it yourself with [`VERIFY.md`](VERIFY.md), which takes about a minute.
 > - 🔴 **The contract is not frozen.** Until it is, any **2 of its 3 admin keys** hold *module
@@ -54,8 +55,9 @@ place. Where one is wrong, [`docs/PRIZE-DRAW-SPEC.md`](docs/PRIZE-DRAW-SPEC.md) 
 
 ```
 pact/modules/     the contract
-pact/tests/       seven suites and the loader they share; run-tests.sh runs everything. Two of
-                  them replay an earlier mainnet version and the upgrade over it
+pact/tests/       nine suites, two inverted controls and the loader they share; run-tests.sh runs
+                  everything. Three suites replay an earlier mainnet version and the upgrade over
+                  it; the inverted controls replay the latest upgrade wrongly and must be refused
 pact/vendor/      the dependencies the tests load: the drand beacon verifier (a copy of the module
                   on chain), the block record the previous version read, and Kadena's coin +
                   fungible interfaces (not ours — see NOTICE)
@@ -83,10 +85,18 @@ you to trust a green tick that means less than you think. It runs the static gat
 checks that `or`, `and` and `+` are always given exactly two operands (Pact 5 refuses more only
 when the line runs), checks that no `expect-failure` was written with too few arguments to assert
 *why* something failed, proves the frozen-module fixture is this module with only its governance
-replaced, and then runs the seven suites, scoring each by **exit code** rather than by grepping the
-transcript.
+replaced, and then runs the nine suites, scoring each by **exit code** rather than by grepping the
+transcript. Last it runs two inverted controls — the 2026-12-06 upgrade replayed with its table flag
+missing or mistyped — each of which must fail, with the contract's own refusal.
 
 ## How a winner is chosen
+
+A game is scheduled in one of two ways. On a **standing calendar** — every week (or any fixed
+period) at a set instant, or the last chosen weekday of each month at a set time — the contract
+computes each round's window itself: a round sells from one draw instant to the next, a week nobody
+buys into passes with no round, and nobody has to schedule anything again. Otherwise the house sets
+each round's dates by hand. A game cannot be both: while a calendar stands, dates by hand are
+refused, and changing or clearing a calendar never moves a round already selling.
 
 A round's draw instant is set when it is scheduled and frozen by its first ticket. That first
 ticket also pins the round to **one drand beacon**: the one drand's public `evmnet` network
@@ -126,7 +136,7 @@ contract's rules until it is frozen — see the box at the top.
 | tier | predicate | what it may do |
 |---|---|---|
 | admin | **any 2 of 3** keys | upgrade the module and freeze it permanently; **until frozen, hold module admin** — move pool money and rewrite any record in one transaction; redefine the admin keyset itself |
-| operator | **any 1 of 3** | create raffles, set terms, schedule rounds, retire a raffle, add bonus — and **redefine the operator keyset itself**: any one of the three keys can replace the other two. Keysets live outside the module, so a freeze does not end this |
+| operator | **any 1 of 3** | create raffles, set terms, schedule rounds or set or clear a standing calendar, retire a raffle, add bonus — and **redefine the operator keyset itself**: any one of the three keys can replace the other two. Keysets live outside the module, so a freeze does not end this |
 
 Neither tier can make the contract's own code choose a winner. The operator cannot move pool
 money or change a round that is already selling.

@@ -109,9 +109,11 @@ somebody buys a ticket.
 
 > 🔴 **The drawer's payment is the house's to set.**
 >
-> ✅ The house sets what part of each fee goes to whoever runs the draw: any part above nothing, up
+> ✅ The house sets what part of each fee goes to whoever runs the draw: any part from nothing up
 > to all of it.
 > ✅ A raffle can be set to send every fee to whoever runs the draw instead of to the house.
+> Set to nothing, the draw pays whoever runs it nothing; anyone can still run it, paying only
+> their own transaction cost.
 
 ---
 
@@ -145,6 +147,15 @@ somebody buys a ticket.
 
 ✅ Two rounds can be live at once: once one round's selling closes, the next can start selling
 while the first is still waiting for its draw, and each settles on its own.
+
+✅ **A game can run on a standing calendar instead.** The house sets it once — a draw every week (or
+every so many days) at a fixed time, or on the last chosen weekday of each month at a fixed time —
+and then sets no dates again.
+Each round sells from one draw time to the next, so every moment is on sale in exactly one round:
+a round closes at the very moment the next one opens.
+A week nobody buys into passes with no round, no draw and no refund, and the next week is already on sale.
+Changing or clearing the calendar never moves a round already selling.
+While a calendar stands, the house cannot set dates by hand.
 
 ✅ **Anyone can check the answer before it is paid**: the winners are computable by a stranger
 from the round's public values and drand's published number, and the draw pays no other winner.
@@ -231,7 +242,10 @@ operator action in the same transaction — the device shows the level, not the 
 |---|---|---|
 | 🔴 `create-raffle` **(1 key)** | A name, ticket price, fee, prize shares, ticket supply, whether players pick numbers, bonus cap, round limit, prize ceiling, crank share and two crank weights, which are checked but not used | Creates a raffle. Refused until setup has named where fees go. A name already taken is refused. |
 | 🔴 `set-terms` **(1 key)** | The same settings, except whether players pick numbers, which is fixed for the life of the raffle | Changes a raffle's settings for future rounds only. Refused if the new round limit would strand a waiting bonus. |
-| 🔴 `schedule-round` **(1 key)** | Three moments: selling opens, selling closes, the draw | Sets when the next round sells and which drand number decides it. It can be set again until that round's first ticket. The next round cannot start selling before the current one closes. |
+| 🔴 `schedule-round` **(1 key)** | Three moments: selling opens, selling closes, the draw | Sets when the next round sells and which drand number decides it. It can be set again until that round's first ticket. The next round cannot start selling before the current one closes. Refused while the raffle has a standing calendar. |
+| 🔴 `set-weekly-calendar` **(1 key)** | A raffle, its first draw moment, and the time between draws | Gives the raffle a standing calendar: a draw at that moment and every period after it, each round selling from one draw to the next. Replaces dates set by hand. The time between draws must be whole seconds, from 10 minutes to 365 days; the first draw moment must be a whole second within 365 days of now. Refused on a retired raffle. |
+| 🔴 `set-monthly-calendar` **(1 key)** | A raffle, a weekday (1 Monday to 7 Sunday) and a time of day in seconds after midnight UTC | Gives the raffle a standing calendar: a draw on the last such weekday of each month at that time, each round selling from one draw to the next. Replaces dates set by hand. Refused on a retired raffle. |
+| 🔴 `clear-calendar` **(1 key)** | A raffle | Ends its standing calendar. A round already selling keeps its dates; after it, the house sets dates by hand again. Refused if the raffle has no calendar. |
 | 🔴 `retire-raffle` **(1 key)** | A raffle | Stops new rounds. A round already selling is left untouched. There is no un-retire. Retiring is refused while a bonus waits or is locked into a live round. |
 | 🔴 `seed-raffle` **(1 key)** | A raffle, the account paying, an amount | Adds a bonus to the prize, locked whole into the next round at its first ticket. A bonus above the raffle's bonus cap is refused. A bonus on a raffle's last round is refused, because no round could ever pay it. |
 
@@ -291,6 +305,7 @@ the money can only go to the account that bought the tickets.
 | | What it takes | What it does |
 |---|---|---|
 | 🟢 `get-raffle` | A raffle | Its settings, its next dates, its waiting bonus and its books. |
+| 🟢 `get-calendar` | A raffle | Its standing calendar, if it has one: weekly (first draw moment and time between draws) or monthly (weekday and time of day). |
 | 🟢 `get-round` | A raffle and round | The settings and dates the round froze, its sales, the drand number that decides it and the result. The two rounds that were decided by a block of the chain before drand show that block's number in the same place. |
 | 🟢 `list-raffles` | — | Every raffle's name. |
 | 🟢 `get-revenue` | — | Where this contract's fees are paid, recorded once at setup. |
@@ -313,6 +328,7 @@ are listed so this page accounts for every function in the contract, with nothin
 | `validate-id` | Refuses a raffle name that is empty, longer than 32 characters, holds a space, a tab, a line break or a similar invisible character, uses a character the records rely on, or could not be a pot's account name. A few rarer invisible characters, such as a non-breaking space, are still accepted. |
 | `validate-terms` | Every limit a raffle's settings must meet, in one place, so creating and changing a raffle can never check different things. |
 | `ticket-terms` · `terms-digest` | The round a ticket bought now would land in — its number, settings and dates — and the fingerprint of those that a purchase must state. |
+| `calendar-window` · `weekly-window` · `monthly-window` · `last-weekday-of` · `two-digits` | Work out, from a standing calendar and the chain's clock, which round's sales a moment belongs to: when it opens, closes and draws. |
 | `drand-round-for` | Which drand number a round drawing at a given moment is decided by: the one published about 3 minutes later. |
 | `round-seed` | Checks a drand number against drand's public key and turns it, with the round's key, into the number the winners are drawn from. Anyone can recompute it. |
 | `draw-ranks` · `draw-candidate` · `lift` | Draw the winning tickets from that number — distinct tickets, all of them sold, recomputable by anyone. |

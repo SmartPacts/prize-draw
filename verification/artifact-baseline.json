@@ -50,6 +50,23 @@
         "value": "6GrlP5iqn6OY_q-BDXOCasnOD0bpsbk5AS1WKkI2GU4"
       },
       "_note": "Appended, never edited."
+    },
+    {
+      "date": "2026-12-06",
+      "block": 7468447,
+      "request_key": "3vaiK5m0T3Oj0dfUAICCAKURJGBHCSGzRVhGxQRB1lM",
+      "gas": 79540,
+      "module_hash_on_chain": "Cp_QhQgdvHLWvtSeHQnfDTpqyUN00yR5bLBfA9oscI4",
+      "previous_module_hash": "iOQQPMLIE-2igYcP1AX3qWqVeNImhjVRi4s33CVPiEU",
+      "schema_change": true,
+      "_schema_note": "One table added, calendars, created in the upgrade transaction itself (transaction data \"calendars\": true). No existing table or field changed.",
+      "what": "Standing calendars: set-weekly-calendar, set-monthly-calendar, clear-calendar and get-calendar; with one, the window a first ticket opens is computed from the clock and the rule. schedule-round is refused while a calendar stands. validate-terms allows a crank share of 0.",
+      "signed_by_admin_keys": [
+        "3ce46b93e74d8466ea0681f14ba0fcb6c83cbb3a8c815a0359cdf9c931cde3b2",
+        "729b3842bc5b33b45a1a559f76e407eeba470ac1a2a9664238c4a24db8970538"
+      ],
+      "onchain_code_characters": 81527,
+      "_note": "Appended, never edited."
     }
   ]
 }

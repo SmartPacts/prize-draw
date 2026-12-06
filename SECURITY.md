@@ -26,7 +26,8 @@ also means you should judge the operators, not only the code. Freezing removes t
 permanently, and has not happened.
 
 The day-to-day operator keyset needs only **one** of the same three keys to create games, set
-their terms for future rounds, schedule rounds, add a bonus and retire a game. Any one key can also
+their terms for future rounds, schedule rounds or set their standing calendars, add a bonus and
+retire a game. Any one key can also
 redefine that keyset and shut the other two out, and because keysets live outside the module, a
 freeze does not end that. Under the contract's rules the operator keys cannot move pool money or
 change a round that is already selling.
